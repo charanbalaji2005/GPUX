@@ -4,6 +4,7 @@
 #include <thrust/execution_policy.h>
 #include <thrust/transform.h>
 
+#include <algorithm>
 #include <functional>
 
 #ifdef GPUX_HAVE_CUBLAS

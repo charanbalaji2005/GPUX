@@ -11,6 +11,8 @@
 //              FMA drop from 2 to (TM+TN)/(TM*TN). Strided (interleaved) micro-tile
 //              mapping keeps shared-memory reads conflict-free and global stores coalesced.
 //              param = BM = BN (64 or 128)
+#include <algorithm>
+
 #include "kernels/common.hpp"
 
 namespace gpux {
