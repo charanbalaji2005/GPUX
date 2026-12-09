@@ -1,0 +1,49 @@
+% GPUX research paper draft. Fill every result from research/results/*.csv - no placeholder numbers.
+\documentclass[conference]{IEEEtran}
+\usepackage{booktabs,graphicx,amsmath,hyperref}
+\title{GPUX: A Hardware-Aware Adaptive Kernel Optimization Framework for Efficient NVIDIA GPU Computing}
+\author{\IEEEauthorblockN{Author Name}\IEEEauthorblockA{Affiliation}}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+% 150-200 words: problem, approach (GARA: model-ranked, validated successive halving),
+% evaluation setup, and the measured headline results with CIs from results/main/summary.md.
+\end{abstract}
+
+\section{Introduction}
+% Motivation: configuration choice depends on GPU and size; exhaustive tuning is costly on-device.
+% Contributions: list only what the literature review supports (see research/LITERATURE_REVIEW.md).
+
+\section{Related Work}
+% From research/LITERATURE_REVIEW.md. Cite only verified, read papers (references.bib).
+
+\section{Design of GPUX}
+% Workload abstraction, CPU-reference validation, measurement methodology, telemetry (docs/ARCHITECTURE.md).
+
+\section{The GARA Algorithm}
+% Formulation, static model, pseudocode, objectives, retuning and complexity (docs/ALGORITHM.md).
+
+\section{Experimental Setup}
+% Hardware/software from environment.json; workloads/sizes; strategies; metrics; statistics (research/METHODOLOGY.md).
+
+\section{Results}
+\subsection{RQ1: Adaptive vs fixed configurations}
+% Table generated with: gpux report --format latex --type compare
+\subsection{RQ2: Search cost vs regret}
+% From results/main/results.csv: regret and tuning time per strategy, with 95% CIs.
+\subsection{Ablation}
+% From results/ablation/results.csv.
+\subsection{RQ3: Out-of-core streaming}
+\subsection{RQ4: Energy- and thermal-aware objectives}
+\subsection{Comparison with vendor libraries}
+% Report cuBLAS/CUB times honestly, including where GPUX kernels are slower.
+
+\section{Limitations and Threats to Validity}
+% research/LIMITATIONS.md
+
+\section{Conclusion}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+\end{document}

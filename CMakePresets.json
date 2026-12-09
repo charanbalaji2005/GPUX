@@ -1,0 +1,40 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 20, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "release",
+      "displayName": "Release (portable fat binary)",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "rtx40",
+      "displayName": "Release for RTX 40-series / Ada Lovelace (sm_89)",
+      "binaryDir": "${sourceDir}/build/rtx40",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "CMAKE_CUDA_ARCHITECTURES": "89" }
+    },
+    {
+      "name": "native",
+      "displayName": "Release for the GPU in this machine (CMake >= 3.24)",
+      "binaryDir": "${sourceDir}/build/native",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "GPUX_NATIVE_ARCH": "ON" }
+    },
+    {
+      "name": "debug",
+      "displayName": "Debug",
+      "binaryDir": "${sourceDir}/build/debug",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CMAKE_CUDA_ARCHITECTURES": "89" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "release", "configurePreset": "release", "configuration": "Release" },
+    { "name": "rtx40",   "configurePreset": "rtx40",   "configuration": "Release" },
+    { "name": "native",  "configurePreset": "native",  "configuration": "Release" },
+    { "name": "debug",   "configurePreset": "debug",   "configuration": "Debug" }
+  ],
+  "testPresets": [
+    { "name": "rtx40", "configurePreset": "rtx40", "configuration": "Release", "output": { "outputOnFailure": true } },
+    { "name": "release", "configurePreset": "release", "configuration": "Release", "output": { "outputOnFailure": true } }
+  ]
+}

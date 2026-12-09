@@ -1,0 +1,9 @@
+build/
+out/
+.vs/
+.vscode/
+*.user
+CMakeUserPresets.json
+gpux-results/
+research/results/*/
+compile_commands.json

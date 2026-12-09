@@ -1,0 +1,23 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: nvidia/cuda:12.4.1-devel-ubuntu22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: apt-get update && apt-get install -y --no-install-recommends cmake ninja-build g++ git
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES="75;89" -DGPUX_WARNINGS_AS_ERRORS=ON -DGPUX_BUILD_EXAMPLES=ON
+      - name: Build
+        run: cmake --build build
+      - name: Test (GPU tests are skipped without a GPU runner)
+        run: ctest --test-dir build --output-on-failure
+      - name: CLI smoke test
+        run: |
+          ./build/gpux --help
+          ./build/gpux list --format json
+          ./build/gpux help benchmark
+# GPU tests run automatically on a self-hosted runner with an NVIDIA GPU:
+#   runs-on: [self-hosted, linux, gpu]   (same steps; gpu_correctness then executes instead of skipping)
