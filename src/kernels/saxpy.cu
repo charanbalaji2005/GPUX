@@ -44,6 +44,13 @@ class SaxpyWorkload final : public kern::WorkloadBase {
   std::string sizeMeaning() const override { return "number of elements"; }
   size_t defaultSize() const override { return size_t{1} << 25; }
   size_t maxSize() const override { return size_t{1} << 29; }
+  std::string category() const override { return "memory"; }
+  std::string technique(const std::string& v) const override {
+    if (v == "scalar") return "one element per thread";
+    if (v == "stride") return "grid-stride loop";
+    if (v == "vec4") return "grid-stride loop + 128-bit vector access";
+    return "";
+  }
   size_t deviceBytesRequired(size_t n) const override { return 3 * n * sizeof(float); }
 
   void setup(size_t size, uint64_t seed, const DeviceInfo& dev) override {
@@ -57,7 +64,7 @@ class SaxpyWorkload final : public kern::WorkloadBase {
     dY_.allocate(size);
     dZ_.allocate(size);
     uploadInputs(nullptr);
-    GPUX_CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    GPUX_CUDA_CHECK(gpuStreamSynchronize(nullptr));
   }
   void release() override {
     dX_.reset(); dY_.reset(); dZ_.reset();
@@ -97,7 +104,7 @@ class SaxpyWorkload final : public kern::WorkloadBase {
     return t;
   }
 
-  void run(const LaunchConfig& c, cudaStream_t s) override {
+  void run(const LaunchConfig& c, gpuStream_t s) override {
     check(c);
     const unsigned grid = static_cast<unsigned>(gridFor(c));
     if (c.variant == "scalar") saxpyScalar<<<grid, c.block, 0, s>>>(kA, dX_.get(), dY_.get(), dZ_.get(), size_);
@@ -107,13 +114,13 @@ class SaxpyWorkload final : public kern::WorkloadBase {
     last_ = c;
     ran_ = true;
   }
-  void poisonOutputs(cudaStream_t s) override { dZ_.fillBytes(0xFF, s); }
+  void poisonOutputs(gpuStream_t s) override { dZ_.fillBytes(0xFF, s); }
 
   Validation validate() override {
     requireRun();
     hZ_.resize(size_);
     dZ_.download(hZ_.data(), size_, nullptr);
-    GPUX_CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    GPUX_CUDA_CHECK(gpuStreamSynchronize(nullptr));
     kern::ErrorTracker tr;
     for (size_t i = 0; i < size_; ++i) {
       const double ax = static_cast<double>(kA) * hX_[i];
@@ -123,11 +130,11 @@ class SaxpyWorkload final : public kern::WorkloadBase {
     return tr.finish();
   }
 
-  void uploadInputs(cudaStream_t s) override {
+  void uploadInputs(gpuStream_t s) override {
     dX_.upload(hX_.data(), size_, s);
     dY_.upload(hY_.data(), size_, s);
   }
-  void downloadOutputs(cudaStream_t s) override {
+  void downloadOutputs(gpuStream_t s) override {
     hZ_.resize(size_);
     dZ_.download(hZ_.data(), size_, s);
   }

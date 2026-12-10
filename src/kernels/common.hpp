@@ -1,6 +1,6 @@
 #pragma once
 // Shared helpers for workload implementations (internal).
-#include <cuda_runtime.h>
+#include "gpux/gpu_runtime.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -11,12 +11,23 @@
 #include "core/format.hpp"
 #include "gpux/device.hpp"
 #include "gpux/error.hpp"
+#if defined(__CUDACC__) || defined(__HIPCC__)
+#include "gpux/gpu_device.hpp"
+#endif
 #include "gpux/memory.hpp"
 #include "gpux/stats.hpp"
 #include "gpux/workload.hpp"
 
 namespace gpux {
 namespace kern {
+
+// Parallel loop over independent iterations for CPU reference code (OpenMP when
+// available, serial otherwise). Only for loops whose iterations write disjoint data.
+#if defined(_OPENMP)
+#define GPUX_OMP_FOR _Pragma("omp parallel for schedule(static)")
+#else
+#define GPUX_OMP_FOR
+#endif
 
 constexpr double kUnitRoundoff = 5.9604644775390625e-08;  // 2^-24, FP32 unit roundoff
 
@@ -108,5 +119,23 @@ std::unique_ptr<Workload> makeTransposeWorkload();
 std::unique_ptr<Workload> makeSaxpyWorkload();
 std::unique_ptr<Workload> makeHistogramWorkload();
 std::unique_ptr<Workload> makeScanWorkload();
+// GPUX 2.0 workloads (a factory returning nullptr = not implemented in this build)
+std::unique_ptr<Workload> makeGemvWorkload();
+std::unique_ptr<Workload> makeRadixSortWorkload();
+std::unique_ptr<Workload> makeBitonicSortWorkload();
+std::unique_ptr<Workload> makeGatherWorkload();
+std::unique_ptr<Workload> makeScatterWorkload();
+std::unique_ptr<Workload> makeConv2dWorkload();
+std::unique_ptr<Workload> makeSobelWorkload();
+std::unique_ptr<Workload> makeJacobiWorkload();
+std::unique_ptr<Workload> makeHeat3dWorkload();
+std::unique_ptr<Workload> makeNbodyWorkload();
+std::unique_ptr<Workload> makeSpmvWorkload();
+std::unique_ptr<Workload> makeCgWorkload();
+std::unique_ptr<Workload> makeBfsWorkload();
+std::unique_ptr<Workload> makePagerankWorkload();
+std::unique_ptr<Workload> makeSsspWorkload();
+std::unique_ptr<Workload> makeFftWorkload();
+std::unique_ptr<Workload> makeIntegrateWorkload();
 
 }  // namespace gpux

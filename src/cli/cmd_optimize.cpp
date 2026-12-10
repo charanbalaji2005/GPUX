@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 
 #include "cli/app.hpp"
@@ -18,14 +19,40 @@ namespace {
 uint64_t seedOf(const Context& ctx) { return static_cast<uint64_t>(ctx.args.getInt("seed", 42, 0, (1LL << 62))); }
 
 TuneOptions tuneOptions(const Context& ctx) {
+  checkBackend(ctx);
   TuneOptions o;
-  o.strategy = parseStrategy(ctx.args.get("strategy", "adaptive"));
+  o.strategy = parseStrategy(ctx.args.get("strategy", "gara-x"));
   o.objective = parseObjective(ctx.args.get("mode", "performance"));
   o.budget = static_cast<int>(ctx.args.getInt("budget", 0, 0, 10000));
   o.finalIterations = static_cast<int>(ctx.args.getInt("iterations", 30, 3, 100000));
   o.seed = seedOf(ctx);
+  if (ctx.args.has("weights")) {
+    o.weights = CostWeights::parse(ctx.args.get("weights"));
+    o.weightsSet = true;
+  }
+  o.expectedRuns = ctx.args.getDouble("runs", 10000.0, 1.0, 1e15);
+  o.memoryLimitBytes = static_cast<size_t>(ctx.args.getBytes("mem-limit", 0));
   o.progress = [&ctx](const std::string& m) { ctx.info(m); };
   return o;
+}
+
+/// Cache key for the decision's objective. GARA-X with custom weights gets its own key
+/// so it never overwrites (or is mistaken for) a plain performance decision.
+std::string objectiveKey(const TuneOptions& o) {
+  if (o.strategy == Strategy::GaraX && o.weightsSet) {
+    const CostWeights p = CostWeights::forObjective(o.objective);
+    const CostWeights& w = o.weights;
+    if (w.alpha != p.alpha || w.beta != p.beta || w.gamma != p.gamma) return "cost(" + w.str() + ")";
+  }
+  return toString(o.objective);
+}
+
+Json costJson(const CostTerms& c) {
+  Json j = Json::object();
+  j["time_ms"] = c.timeMs; j["memory_bytes"] = c.memoryBytes; j["overhead_s"] = c.overheadS;
+  j["t_hat"] = c.tHat; j["m_hat"] = c.mHat; j["o_hat"] = c.oHat; j["cost"] = c.cost;
+  if (!std::isnan(c.energyJ)) { j["energy_j"] = c.energyJ; j["e_hat"] = c.eHat; }
+  return j;
 }
 
 Json tuneJson(const Workload& w, const DeviceInfo& d, const TuneOptions& o, const TuneResult& r) {
@@ -42,6 +69,14 @@ Json tuneJson(const Workload& w, const DeviceInfo& d, const TuneOptions& o, cons
   rec["candidates_total"] = static_cast<double>(r.candidates.size());
   rec["timed_launches"] = static_cast<double>(r.timedLaunches); rec["fell_back"] = r.fellBackToBaseline;
   if (!r.objectiveNote.empty()) rec["objective_note"] = r.objectiveNote;
+  rec["backend"] = backendName();
+  if (o.strategy == Strategy::GaraX) {
+    Json g = Json::object();
+    g["weights"] = r.weights.str(); g["expected_runs"] = o.expectedRuns;
+    g["stop_reason"] = r.stopReason; g["model_calibration"] = r.modelCalibration;
+    g["best"] = costJson(r.bestCost); g["baseline"] = costJson(r.baselineCost);
+    rec["gara_x"] = g;
+  }
   Json cs = Json::array();
   for (const auto& c : r.candidates) {
     Json j = Json::object();
@@ -94,7 +129,7 @@ void printTune(const Context& ctx, const Workload& w, const DeviceInfo& d, const
   const double sp = r.speedup();
   s.row({"Kernel speedup", (sp > 1.02 ? term::green(fmtFixed(sp, 2) + "x") : term::dim(fmtFixed(sp, 2) + "x"))});
   s.row({"Latency change", term::signedChange(r.bestResult.ms.median / r.baselineResult.ms.median - 1.0, true)});
-  const bool flops = w.name() == "matmul";
+  const bool flops = reportsFlops(w);
   s.row({flops ? "Throughput" : "Effective bandwidth",
          flops ? fmtFixed(r.bestResult.gflops, 1) + " GFLOP/s" : fmtFixed(r.bestResult.gbps, 1) + " GB/s"});
   s.row({"Correctness (CPU reference)", term::ok(r.bestResult.validation.ok) + term::dim("  " + r.bestResult.validation.detail)});
@@ -106,12 +141,32 @@ void printTune(const Context& ctx, const Workload& w, const DeviceInfo& d, const
   if (r.fellBackToBaseline) s.row({"Note", term::yellow("no configuration beat the baseline by > 2% - baseline kept")});
   if (!r.objectiveNote.empty()) s.row({"Objective", r.objectiveNote});
   std::cout << s.render();
+  if (o.strategy == Strategy::GaraX) {
+    const CostWeights& cw = r.weights;
+    const CostTerms& b = r.bestCost;
+    const CostTerms& z = r.baselineCost;
+    term::Table g;
+    g.headers({"GARA-X cost  C = a*T + b*E + g*M + d*O", "Baseline", "Selected", "Weight"},
+              {term::Table::Left, term::Table::Right, term::Table::Right, term::Table::Right});
+    g.row({"T  kernel time (normalised)", fmtFixed(z.tHat, 3), fmtFixed(b.tHat, 3), "a = " + fmtFixed(cw.alpha, 2)});
+    g.row({"E  energy per run (normalised)", std::isnan(z.eHat) ? "-" : fmtFixed(z.eHat, 3), std::isnan(b.eHat) ? "-" : fmtFixed(b.eHat, 3),
+           "b = " + fmtFixed(cw.beta, 2)});
+    g.row({"M  device memory (normalised)", fmtFixed(z.mHat, 3), fmtFixed(b.mHat, 3), "g = " + fmtFixed(cw.gamma, 2)});
+    g.row({"O  search overhead / (" + fmtCount(o.expectedRuns) + " runs x baseline time)", fmtFixed(z.oHat, 4), fmtFixed(b.oHat, 4),
+           "d = " + fmtFixed(cw.delta, 2)});
+    const bool better = b.cost < z.cost;
+    g.row({term::bold("Total cost C"), fmtFixed(z.cost, 3), term::bold(better ? term::green(fmtFixed(b.cost, 3)) : fmtFixed(b.cost, 3)),
+           better ? term::green(fmtPercent(b.cost / z.cost - 1.0, 1, true)) : term::dim("tuning does not pay off at this run count")});
+    std::cout << g.render();
+    std::cout << term::dim("  Search stopped: " + r.stopReason + ". Cost model calibration (measured/predicted): " +
+                           fmtFixed(r.modelCalibration, 2) + "x.") << "\n";
+  }
   (void)d;
 }
 
 void storeCache(const DeviceInfo& d, const Workload& w, const TuneOptions& o, const TuneResult& r) {
   CacheEntry e;
-  e.gpuUuid = d.uuid; e.gpuName = d.name; e.kernel = w.name(); e.objective = toString(o.objective);
+  e.gpuUuid = d.uuid; e.gpuName = d.name; e.kernel = w.name(); e.objective = objectiveKey(o);
   e.driver = driverVersionString(); e.size = w.size(); e.config = r.best;
   e.bestMs = r.bestResult.ms.median; e.baselineMs = r.baselineResult.ms.median;
   auto tel = Nvml::instance().sample(d);
@@ -134,7 +189,7 @@ int runTuning(Context& ctx, bool useCache) {
     Stream s;
 
     if (useCache && !ctx.args.has("retune")) {
-      auto e = cache.lookup(d.uuid, w->name(), size, toString(o.objective), driver);
+      auto e = cache.lookup(d.uuid, w->name(), size, objectiveKey(o), driver);
       const bool fresh = e && (unixTimeNow() - e->timestamp) <= static_cast<long long>(maxAgeDays * 86400.0);
       if (e && fresh) {
         // Drift check: the cached choice must still validate and still beat the baseline.
@@ -188,7 +243,94 @@ int cmdAutotune(Context& ctx) { return runTuning(ctx, false); }
 int cmdOptimize(Context& ctx) { return runTuning(ctx, true); }
 
 // --------------------------------------------------------------------------
+// GPUX's selected configuration vs the vendor library (cuBLAS/CUB/cuFFT/Thrust or the
+// hipBLAS/hipCUB/hipFFT/rocThrust equivalents) on identical device buffers.
+int compareVendor(Context& ctx) {
+  const DeviceInfo d = openDevice(ctx);
+  const uint64_t seed = seedOf(ctx);
+  const int rounds = static_cast<int>(ctx.args.getInt("rounds", 6, 2, 1000));
+  const int perRound = static_cast<int>(ctx.args.getInt("iterations", 10, 1, 100000));
+  const std::string fmt = ctx.format();
+  const std::string driver = driverVersionString();
+  auto cache = tuningCache();
+  Json all = Json::array();
+  term::Table t;
+  t.headers({"Kernel", "Size", "Library", "Library time", "GPUX config", "GPUX time", "GPUX vs library", "Both correct"},
+            {term::Table::Left, term::Table::Right, term::Table::Left, term::Table::Right, term::Table::Left, term::Table::Right,
+             term::Table::Right, term::Table::Left});
+  if (fmt == "markdown")
+    std::cout << "| Kernel | Size | Library | Library time | GPUX config | GPUX time | GPUX speed vs library |\n|---|---|---|---|---|---|---|\n";
+  for (const auto& kname : selectedKernels(ctx, {"matmul"})) {
+    auto w = makeWorkload(kname);
+    const size_t size = selectedSize(ctx, *w);
+    ctx.info("setting up " + w->name() + " (" + w->sizeMeaning() + " = " + std::to_string(size) + ")");
+    w->setup(size, seed, d);
+    Stream s;
+    // validate() needs one completed run before it can check the library's output.
+    (void)runAndValidate(*w, w->baseline(), s);
+    ReferenceResult ref = benchmarkReference(*w, 3, rounds * perRound);
+    if (!ref.available) {
+      ctx.info("  " + w->name() + ": no vendor library equivalent (" + ref.note + ") - skipped");
+      w->release();
+      continue;
+    }
+    LaunchConfig cfg;
+    std::string source;
+    if (auto e = cache.lookup(d.uuid, w->name(), size, "performance", driver)) {
+      cfg = e->config;
+      source = "cache";
+    } else {
+      ctx.info("  no cached tuning for this size - running GARA-X first");
+      TuneOptions o;
+      o.strategy = Strategy::GaraX;
+      o.seed = seed;
+      o.progress = [&ctx](const std::string& m) { ctx.info(m); };
+      TuneResult r = autotune(*w, d, o, s);
+      cfg = r.best;
+      source = "tuned now";
+      history().append(tuneJson(*w, d, o, r));
+      storeCache(d, *w, o, r);
+    }
+    const Validation v = runAndValidate(*w, cfg, s);
+    std::vector<double> tg;
+    for (int k = 0; k < rounds; ++k) {
+      auto x = timeRuns(*w, cfg, 1, 5.0, perRound, s);
+      tg.insert(tg.end(), x.begin(), x.end());
+    }
+    const Summary sg = summarize(tg);
+    const double rel = sg.median > 0 ? ref.ms.median / sg.median : 0.0;  // > 1: GPUX faster
+    const bool refOk = ref.validated && ref.validation.ok;
+
+    Json rec = Json::object();
+    rec["type"] = "compare-vendor"; rec["kernel"] = w->name(); rec["size"] = static_cast<double>(size);
+    rec["gpu"] = d.name; rec["uuid"] = d.uuid; rec["driver"] = driver; rec["gpux_version"] = kVersion; rec["backend"] = backendName();
+    rec["library"] = ref.library; rec["library_ms"] = ref.ms.median; rec["library_valid"] = refOk;
+    rec["gpux_config"] = cfg.str(); rec["gpux_ms"] = sg.median; rec["gpux_valid"] = v.ok; rec["gpux_vs_library"] = rel;
+    history().append(rec);
+    const std::string relText = rel >= 1.0 ? fmtFixed(rel, 2) + "x faster" : fmtFixed(1.0 / rel, 2) + "x slower";
+    if (fmt == "json") all.push(rec);
+    else if (fmt == "markdown")
+      std::cout << "| " << w->name() << " | " << size << " | " << ref.library << " | " << fmtTimeMs(ref.ms.median) << " | `" << cfg.str()
+                << "` | " << fmtTimeMs(sg.median) << " | " << relText << " |\n";
+    else
+      t.row({w->name(), std::to_string(size), ref.library, fmtTimeMs(ref.ms.median), cfg.str(), fmtTimeMs(sg.median),
+             rel >= 1.0 ? term::green(relText) : term::red(relText), term::ok(refOk && v.ok)});
+    w->release();
+  }
+  if (fmt == "json") printJson(all);
+  else if (fmt != "markdown") {
+    std::cout << term::heading(std::string("GPUX vs vendor library (") + backendVendor() + ")") << t.render();
+    std::cout << term::dim("  Same device buffers and inputs; both outputs checked against GPUX's CPU reference. Kernels without a "
+                           "library equivalent are skipped.") << "\n";
+  }
+  return 0;
+}
+
 int cmdCompare(Context& ctx) {
+  const std::string baselineKind = toLower(ctx.args.get("baseline", "naive"));
+  if (baselineKind == "vendor-library" || baselineKind == "vendor" || baselineKind == "library") return compareVendor(ctx);
+  if (baselineKind != "naive" && baselineKind != "baseline")
+    throw UsageError("--baseline must be naive (GPUX's own baseline kernel) or vendor-library");
   const DeviceInfo d = openDevice(ctx);
   const uint64_t seed = seedOf(ctx);
   const int rounds = static_cast<int>(ctx.args.getInt("rounds", 6, 2, 1000));
@@ -216,14 +358,15 @@ int cmdCompare(Context& ctx) {
       after = e->config;
       source = "tuning cache (" + isoTime(e->timestamp) + ")";
     } else {
-      ctx.info("no cached tuning for this size - running the adaptive optimizer first");
+      ctx.info("no cached tuning for this size - running GARA-X first");
       TuneOptions o;
+      o.strategy = Strategy::GaraX;
       o.seed = seed;
       o.progress = [&ctx](const std::string& m) { ctx.info(m); };
       TuneResult r = autotune(*w, d, o, s);
       after = r.best;
       tuningSeconds = r.tuningSeconds;
-      source = "tuned now (adaptive)";
+      source = "tuned now (GARA-X)";
       history().append(tuneJson(*w, d, o, r));
       CacheEntry ce;
       ce.gpuUuid = d.uuid; ce.gpuName = d.name; ce.kernel = w->name(); ce.objective = "performance"; ce.driver = driver;
@@ -258,7 +401,7 @@ int cmdCompare(Context& ctx) {
     ReferenceResult ref;
     if (ctx.args.has("reference")) ref = benchmarkReference(*w, 3, rounds * perRound);
     const Traffic tr = w->algorithmicTraffic();
-    const bool flops = w->name() == "matmul";
+    const bool flops = reportsFlops(*w);
     auto thr = [&](const Summary& x) { return x.median > 0 ? (flops ? tr.flops : tr.bytes) / (x.median * 1e6) : 0.0; };
     const double speedup = sa.median > 0 ? sb.median / sa.median : 0;
     const double e2eSpeedup = ea.median > 0 ? eb.median / ea.median : 0;
@@ -345,8 +488,12 @@ int cmdCompare(Context& ctx) {
 
 std::vector<OptionSpec> tuneOpts() {
   auto o = workloadOptions();
-  o.push_back({"strategy", true, "S", "adaptive (default), exhaustive, random, fixed, adaptive-nohalving, adaptive-nomodel"});
+  o.push_back({"strategy", true, "S", "gara-x (default), adaptive (GARA), exhaustive, random, fixed, adaptive-nohalving, adaptive-nomodel"});
   o.push_back({"mode", true, "M", "objective: performance (default), energy, balanced (EDP), thermal"});
+  o.push_back({"weights", true, "A,B,G,D", "GARA-X cost weights for time, energy, memory, overhead (default from --mode, e.g. 1,0,0,1)"});
+  o.push_back({"runs", true, "N", "GARA-X: executions the tuning is amortised over (default 10000)"});
+  o.push_back({"mem-limit", true, "BYTES", "reject configurations whose device footprint exceeds this (e.g. 2GB)"});
+  o.push_back({"backend", true, "B", "cuda or hip: fail unless this binary was built for that backend"});
   o.push_back({"budget", true, "N", "configurations to evaluate (default: ~sqrt(feasible)+2)"});
   o.push_back({"iterations", true, "N", "runs for the final independent measurement (default 30)"});
   o.push_back({"no-cache", false, "", "do not store the decision in the tuning cache"});
@@ -360,28 +507,30 @@ void registerOptimizeCommands() {
   auto& r = registry();
   r.push_back({"autotune", "Search kernel configurations (always runs a fresh search)",
                "gpux autotune [--kernel K | --all] [--size N] [--strategy S] [--mode M]", tuneOpts(),
-               {"gpux autotune --kernel matmul --size 2048", "gpux autotune --kernel reduction --strategy exhaustive",
-                "gpux autotune --all --mode energy"},
+               {"gpux autotune --kernel matmul --size 2048", "gpux autotune --strategy gara-x --kernel spmv --weights 1,0,0.2,1",
+                "gpux autotune --kernel reduction --strategy exhaustive", "gpux autotune --all --mode energy"},
                {"tune"}, cmdAutotune});
   auto oo = tuneOpts();
   oo.push_back({"retune", false, "", "ignore the cache and search again"});
   oo.push_back({"max-age", true, "DAYS", "retune if the cached decision is older (default 30)"});
   r.push_back({"optimize", "Select the best configuration, reusing and re-verifying cached decisions",
                "gpux optimize [--kernel K | --all] [--size N] [--mode M] [--retune]", oo,
-               {"gpux optimize --kernel matmul", "gpux optimize --all --mode balanced", "gpux optimize --kernel scan --retune"},
+               {"gpux optimize --kernel matmul", "gpux optimize --all --backend cuda", "gpux optimize --all --mode balanced",
+                "gpux optimize --kernel scan --retune"},
                {"opt"}, cmdOptimize});
   auto co = workloadOptions();
   co.push_back({"rounds", true, "N", "interleaved measurement rounds (default 6)"});
   co.push_back({"iterations", true, "N", "runs per configuration per round (default 10)"});
   co.push_back({"after", true, "V:B:P", "compare the baseline against this configuration"});
   co.push_back({"energy", false, "", "also compare energy per run (NVML)"});
-  co.push_back({"reference", false, "", "also show the cuBLAS / CUB / Thrust time"});
+  co.push_back({"reference", false, "", "also show the vendor library time (cuBLAS/CUB/cuFFT/Thrust or hipBLAS/hipCUB/hipFFT/rocThrust)"});
+  co.push_back({"baseline", true, "B", "naive (default: GPUX's own baseline kernel) or vendor-library"});
   co.push_back({"visual", false, "", "show latency bars (default in table mode)"});
   for (auto& x : co) if (x.name == "format") x.help = "table (default), json, csv, markdown";
   r.push_back({"compare", "Before/after comparison: baseline vs GPUX-selected configuration",
                "gpux compare [--kernel K | --all] [--size N] [--energy] [--reference] [--format F]", co,
-               {"gpux compare --kernel matmul --size 2048", "gpux compare --all --visual", "gpux compare --all --format markdown",
-                "gpux compare --kernel matmul --energy --reference"},
+               {"gpux compare --kernel matmul --size 2048", "gpux compare --all --baseline vendor-library",
+                "gpux compare --all --format markdown", "gpux compare --kernel matmul --energy --reference"},
                {}, cmdCompare});
 }
 

@@ -49,6 +49,13 @@ class HistogramWorkload final : public kern::WorkloadBase {
   std::string sizeMeaning() const override { return "number of elements"; }
   size_t defaultSize() const override { return size_t{1} << 25; }
   size_t maxSize() const override { return size_t{1} << 29; }  // counts fit in uint32
+  std::string category() const override { return "primitives"; }
+  std::string technique(const std::string& v) const override {
+    if (v == "global") return "global-memory atomics";
+    if (v == "shared") return "privatised shared-memory histogram";
+    if (v == "shared4") return "privatised shared-memory histogram + vector loads";
+    return "";
+  }
   size_t deviceBytesRequired(size_t n) const override { return n * sizeof(unsigned) + kBins * sizeof(unsigned); }
 
   void setup(size_t size, uint64_t seed, const DeviceInfo& dev) override {
@@ -66,7 +73,7 @@ class HistogramWorkload final : public kern::WorkloadBase {
     dIn_.allocate(size);
     dHist_.allocate(kBins);
     uploadInputs(nullptr);
-    GPUX_CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    GPUX_CUDA_CHECK(gpuStreamSynchronize(nullptr));
   }
   void release() override { dIn_.reset(); dHist_.reset(); hIn_.clear(); hIn_.shrink_to_fit(); }
 
@@ -107,9 +114,9 @@ class HistogramWorkload final : public kern::WorkloadBase {
     return t;
   }
 
-  void run(const LaunchConfig& c, cudaStream_t s) override {
+  void run(const LaunchConfig& c, gpuStream_t s) override {
     check(c);
-    GPUX_CUDA_CHECK(cudaMemsetAsync(dHist_.get(), 0, kBins * sizeof(unsigned), s));
+    GPUX_CUDA_CHECK(gpuMemsetAsync(dHist_.get(), 0, kBins * sizeof(unsigned), s));
     const unsigned grid = static_cast<unsigned>(gridFor(c));
     if (c.variant == "global") histGlobal<<<grid, c.block, 0, s>>>(dIn_.get(), dHist_.get(), size_);
     else if (c.variant == "shared") histShared<false><<<grid, c.block, 0, s>>>(dIn_.get(), dHist_.get(), size_);
@@ -118,20 +125,20 @@ class HistogramWorkload final : public kern::WorkloadBase {
     last_ = c;
     ran_ = true;
   }
-  void poisonOutputs(cudaStream_t s) override { dHist_.fillBytes(0xFF, s); }
+  void poisonOutputs(gpuStream_t s) override { dHist_.fillBytes(0xFF, s); }
 
   Validation validate() override {
     requireRun();
     std::vector<unsigned> got(kBins);
     dHist_.download(got.data(), kBins, nullptr);
-    GPUX_CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    GPUX_CUDA_CHECK(gpuStreamSynchronize(nullptr));
     kern::ErrorTracker tr;
     for (int b = 0; b < kBins; ++b) tr.check(static_cast<size_t>(b), got[b], static_cast<double>(expected_[b]), 0.0);
     return tr.finish();
   }
 
-  void uploadInputs(cudaStream_t s) override { dIn_.upload(hIn_.data(), size_, s); }
-  void downloadOutputs(cudaStream_t s) override { dHist_.download(hHist_, kBins, s); }
+  void uploadInputs(gpuStream_t s) override { dIn_.upload(hIn_.data(), size_, s); }
+  void downloadOutputs(gpuStream_t s) override { dHist_.download(hHist_, kBins, s); }
   const void* deviceInput(int i) const override { return i == 0 ? dIn_.get() : nullptr; }
   void* deviceOutput(int i) const override { return i == 0 ? dHist_.get() : nullptr; }
 

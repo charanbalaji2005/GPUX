@@ -1,43 +1,62 @@
 % GPUX research paper draft. Fill every result from research/results/*.csv - no placeholder numbers.
+% Cross-vendor claims (Sections VI-C, VI-F) require runs on real AMD hardware: until then, state
+% that the HIP backend is compile-checked only (docs/BACKENDS.md).
 \documentclass[conference]{IEEEtran}
 \usepackage{booktabs,graphicx,amsmath,hyperref}
-\title{GPUX: A Hardware-Aware Adaptive Kernel Optimization Framework for Efficient NVIDIA GPU Computing}
+\title{GPUX: A Cross-Architecture Hardware-Aware Adaptive Kernel Optimization and Resource Management Framework for NVIDIA and AMD GPUs}
 \author{\IEEEauthorblockN{Author Name}\IEEEauthorblockA{Affiliation}}
 \begin{document}
 \maketitle
 
 \begin{abstract}
-% 150-200 words: problem, approach (GARA: model-ranked, validated successive halving),
-% evaluation setup, and the measured headline results with CIs from results/main/summary.md.
+% 150-200 words: problem (configuration choice depends on GPU vendor, architecture and size;
+% exhaustive tuning is costly), approach (single-source CUDA/HIP runtime layer; GARA-X:
+% normalised multi-objective cost C = aT + bE + gM + dO with a calibrated analytical model and an
+% overhead-aware stopping rule; CPU-reference validation of every candidate), evaluation setup,
+% and the measured headline results with CIs from results/main/summary.md.
 \end{abstract}
 
 \section{Introduction}
-% Motivation: configuration choice depends on GPU and size; exhaustive tuning is costly on-device.
+% Motivation: the fastest kernel configuration differs between GPUs, vendors (32-lane warps vs
+% 32/64-lane wavefronts) and problem sizes; tuning on the device costs time that must be repaid.
 % Contributions: list only what the literature review supports (see research/LITERATURE_REVIEW.md).
 
 \section{Related Work}
 % From research/LITERATURE_REVIEW.md. Cite only verified, read papers (references.bib).
 
 \section{Design of GPUX}
-% Workload abstraction, CPU-reference validation, measurement methodology, telemetry (docs/ARCHITECTURE.md).
+\subsection{Single-source CUDA/HIP runtime layer}
+% gpu_runtime.hpp / gpu_device.hpp, wavefront-agnostic warp primitives (docs/BACKENDS.md).
+\subsection{Workloads and CPU reference engine}
+% 23 workloads in 11 categories, variants per workload, validation tolerances, output poisoning
+% (docs/ARCHITECTURE.md, docs/KERNELS.md).
+\subsection{Measurement methodology and telemetry}
 
-\section{The GARA Algorithm}
-% Formulation, static model, pseudocode, objectives, retuning and complexity (docs/ALGORITHM.md).
+\section{The GARA-X Algorithm}
+% Cost function and normalisation, calibrated model, stopping rule, confirmation, energy term,
+% constraints, complexity (docs/ALGORITHM.md). Relation to GARA (GPUX 1.x).
 
 \section{Experimental Setup}
-% Hardware/software from environment.json; workloads/sizes; strategies; metrics; statistics (research/METHODOLOGY.md).
+% Hardware/software from environment.json for EVERY GPU used; workloads/sizes; strategies
+% (gara-x, adaptive, exhaustive, random, fixed); metrics: time, bandwidth, tuning overhead,
+% energy, throughput, numerical error; statistics (research/METHODOLOGY.md).
 
 \section{Results}
 \subsection{RQ1: Adaptive vs fixed configurations}
-% Table generated with: gpux report --format latex --type compare
-\subsection{RQ2: Search cost vs regret}
-% From results/main/results.csv: regret and tuning time per strategy, with 95% CIs.
+% gpux report --format latex --type compare
+\subsection{RQ2: Search cost vs regret (GARA-X vs GARA vs exhaustive)}
+% results/main/results.csv: regret and tuning time per strategy, with 95% CIs.
+\subsection{RQ3: Cross-architecture behaviour (NVIDIA vs AMD)}
+% Requires HIP runs on AMD hardware. Compare selected configurations and speedups per vendor.
 \subsection{Ablation}
-% From results/ablation/results.csv.
-\subsection{RQ3: Out-of-core streaming}
-\subsection{RQ4: Energy- and thermal-aware objectives}
+% results/ablation/results.csv.
+\subsection{RQ4: Energy-, memory- and overhead-weighted objectives}
+% gpux autotune --weights ... ; gpux thermal.
 \subsection{Comparison with vendor libraries}
-% Report cuBLAS/CUB times honestly, including where GPUX kernels are slower.
+% gpux compare --all --baseline vendor-library: cuBLAS/CUB/cuFFT/Thrust (NVIDIA) and
+% rocBLAS/rocPRIM/rocFFT/rocThrust via hipBLAS/hipCUB/hipFFT (AMD). Report where GPUX is slower.
+\subsection{Numerical accuracy}
+% Max error / tolerance per workload from gpux validate --all.
 
 \section{Limitations and Threats to Validity}
 % research/LIMITATIONS.md

@@ -19,10 +19,7 @@ static DeviceInfo& dev() {
   return d;
 }
 
-static std::vector<size_t> edgeSizes(const Workload& w) {
-  if (w.name() == "matmul" || w.name() == "transpose") return {1, 2, 7, 31, 33, 64, 100, 257};
-  return {1, 2, 31, 255, 257, 1000, 4097, (size_t{1} << 18) + 7, size_t{1} << 20};
-}
+static std::vector<size_t> edgeSizes(const Workload& w) { return w.testSizes(); }
 
 // Every feasible configuration of every workload must match the CPU reference,
 // including sizes that are not multiples of any tile or block size.
@@ -47,11 +44,11 @@ TEST(all_configurations_correct_on_edge_sizes) {
 TEST(validation_detects_missing_results) {
   for (const auto& name : workloadNames()) {
     auto w = makeWorkload(name);
-    w->setup(w->name() == "matmul" ? 64 : 4096, 5, dev());
+    w->setup(w->quickSize(), 5, dev());
     Stream s;
     CHECK(runAndValidate(*w, w->baseline(), s).ok);
     w->poisonOutputs(s);
-    GPUX_CUDA_CHECK(cudaStreamSynchronize(s));
+    GPUX_CUDA_CHECK(gpuStreamSynchronize(s));
     const Validation v = w->validate();
     if (v.ok) std::cerr << "  " << name << " accepted poisoned output\n";
     CHECK(!v.ok);
@@ -73,7 +70,7 @@ TEST(invalid_configurations_rejected) {
 TEST(cost_model_predictions_sane) {
   for (const auto& name : workloadNames()) {
     auto w = makeWorkload(name);
-    w->setup(w->name() == "matmul" ? 512 : (w->name() == "transpose" ? 1024 : (1u << 20)), 1, dev());
+    w->setup(w->testSize(), 1, dev());
     int feasible = 0;
     for (const auto& c : w->candidates()) {
       auto p = predict(*w, c, dev());
@@ -167,7 +164,7 @@ TEST(out_of_core_streaming_verifies) {
 TEST(library_references_agree) {
   for (const auto& name : workloadNames()) {
     auto w = makeWorkload(name);
-    w->setup(w->name() == "matmul" ? 256 : (w->name() == "transpose" ? 512 : (1u << 20)), 9, dev());
+    w->setup(w->testSize(), 9, dev());
     Stream s;
     CHECK(runAndValidate(*w, w->baseline(), s).ok);
     auto ref = benchmarkReference(*w, 1, 3);

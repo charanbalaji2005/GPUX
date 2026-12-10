@@ -48,6 +48,7 @@ void registerOptimizeCommands();
 void registerMemoryCommands();
 void registerVisualCommands();
 void registerResearchCommands();
+void registerProfileCommands();
 
 int runApp(int argc, char** argv);
 
@@ -63,6 +64,10 @@ std::vector<std::string> selectedKernels(const Context& ctx, const std::vector<s
 /// --size for this workload (default if absent); validates the range.
 size_t selectedSize(const Context& ctx, const Workload& w);
 std::string techniqueOf(const std::string& kernel, const std::string& variant);
+/// True for compute-bound workloads (>= 4 FLOP per DRAM byte): report GFLOP/s instead of GB/s.
+bool reportsFlops(const Workload& w);
+/// Throws UsageError if --backend names a backend this binary was not built for.
+void checkBackend(const Context& ctx);
 void printJson(const Json& j);
 /// Options shared by commands that run workloads.
 std::vector<OptionSpec> workloadOptions();

@@ -39,20 +39,16 @@ __global__ void reduceSeq(const float* __restrict__ in, float* __restrict__ out,
   if (tid == 0) atomicAdd(out, s[0]);
 }
 
-__device__ __forceinline__ float warpSum(float v) {
-#pragma unroll
-  for (int o = 16; o > 0; o >>= 1) v += __shfl_down_sync(0xffffffffu, v, o);
-  return v;
-}
+__device__ __forceinline__ float warpSum(float v) { return dev::warpReduceSum(v); }
 
 template <bool VEC4>
 __global__ void reduceWarp(const float* __restrict__ in, float* __restrict__ out, size_t n) {
-  __shared__ float warpSums[32];
+  __shared__ float warpSums[dev::kMaxWarpsPerBlock];
   float sum = 0.0f;
   const size_t tid = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
   if (VEC4) {
-    const size_t n4 = n / 4;  // cudaMalloc guarantees >= 256-byte alignment
+    const size_t n4 = n / 4;  // gpuMalloc guarantees >= 256-byte alignment
     const float4* in4 = reinterpret_cast<const float4*>(in);
     for (size_t i = tid; i < n4; i += stride) {
       const float4 v = in4[i];
@@ -63,11 +59,11 @@ __global__ void reduceWarp(const float* __restrict__ in, float* __restrict__ out
     for (size_t i = tid; i < n; i += stride) sum += in[i];
   }
   sum = warpSum(sum);
-  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+  const int lane = dev::laneId(), warp = dev::warpId();
   if (lane == 0) warpSums[warp] = sum;
   __syncthreads();
   if (warp == 0) {
-    sum = lane < static_cast<int>((blockDim.x + 31) / 32) ? warpSums[lane] : 0.0f;
+    sum = lane < dev::warpsPerBlock() ? warpSums[lane] : 0.0f;
     sum = warpSum(sum);
     if (lane == 0) atomicAdd(out, sum);
   }
@@ -80,6 +76,14 @@ class ReductionWorkload final : public kern::WorkloadBase {
   std::string sizeMeaning() const override { return "number of elements"; }
   size_t defaultSize() const override { return size_t{1} << 25; }
   size_t maxSize() const override { return size_t{1} << 30; }
+  std::string category() const override { return "primitives"; }
+  std::string technique(const std::string& v) const override {
+    if (v == "naive") return "interleaved shared-memory tree (divergent)";
+    if (v == "seq") return "sequential addressing + grid-stride accumulation";
+    if (v == "warp") return "warp-shuffle reduction + grid-stride";
+    if (v == "warp4") return "warp-shuffle reduction + 128-bit vector loads";
+    return "";
+  }
   size_t deviceBytesRequired(size_t n) const override { return n * sizeof(float) + 256; }
 
   void setup(size_t size, uint64_t seed, const DeviceInfo& dev) override {
@@ -91,7 +95,7 @@ class ReductionWorkload final : public kern::WorkloadBase {
     dIn_.allocate(size);
     dOut_.allocate(1);
     uploadInputs(nullptr);
-    GPUX_CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    GPUX_CUDA_CHECK(gpuStreamSynchronize(nullptr));
   }
   void release() override { dIn_.reset(); dOut_.reset(); hIn_.clear(); hIn_.shrink_to_fit(); }
 
@@ -139,9 +143,9 @@ class ReductionWorkload final : public kern::WorkloadBase {
     return t;
   }
 
-  void run(const LaunchConfig& c, cudaStream_t s) override {
+  void run(const LaunchConfig& c, gpuStream_t s) override {
     checkBlock(c);
-    GPUX_CUDA_CHECK(cudaMemsetAsync(dOut_.get(), 0, sizeof(float), s));
+    GPUX_CUDA_CHECK(gpuMemsetAsync(dOut_.get(), 0, sizeof(float), s));
     const unsigned grid = static_cast<unsigned>(gridFor(c));
     const size_t smem = c.block * sizeof(float);
     if (c.variant == "naive") reduceNaive<<<grid, c.block, smem, s>>>(dIn_.get(), dOut_.get(), size_);
@@ -154,13 +158,13 @@ class ReductionWorkload final : public kern::WorkloadBase {
     ran_ = true;
   }
 
-  void poisonOutputs(cudaStream_t s) override { dOut_.fillBytes(0xFF, s); }
+  void poisonOutputs(gpuStream_t s) override { dOut_.fillBytes(0xFF, s); }
 
   Validation validate() override {
     requireRun();
     float got = 0.0f;
     dOut_.download(&got, 1, nullptr);
-    GPUX_CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    GPUX_CUDA_CHECK(gpuStreamSynchronize(nullptr));
     // Rigorous bound: the deepest addition chain is the per-thread sequential
     // sum plus the block tree, warp tree and atomic accumulation across blocks.
     const size_t grid = gridFor(last_);
@@ -173,8 +177,8 @@ class ReductionWorkload final : public kern::WorkloadBase {
     return tr.finish();
   }
 
-  void uploadInputs(cudaStream_t s) override { dIn_.upload(hIn_.data(), hIn_.size(), s); }
-  void downloadOutputs(cudaStream_t s) override { dOut_.download(&hOut_, 1, s); }
+  void uploadInputs(gpuStream_t s) override { dIn_.upload(hIn_.data(), hIn_.size(), s); }
+  void downloadOutputs(gpuStream_t s) override { dOut_.download(&hOut_, 1, s); }
   const void* deviceInput(int i) const override { return i == 0 ? dIn_.get() : nullptr; }
   void* deviceOutput(int i) const override { return i == 0 ? dOut_.get() : nullptr; }
 

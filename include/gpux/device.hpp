@@ -5,10 +5,15 @@
 
 namespace gpux {
 
-/// Static capabilities of one CUDA device (queried via the CUDA runtime).
+/// Static capabilities of one GPU (queried via the CUDA or HIP runtime).
+/// "SM" fields mean streaming multiprocessors on NVIDIA and compute units on AMD;
+/// warpSize is 32 on NVIDIA and 32 or 64 (wavefront) on AMD.
 struct DeviceInfo {
   int index = 0;
   std::string name;
+  std::string backend;     ///< "CUDA" or "HIP"
+  std::string vendor;      ///< "NVIDIA" or "AMD"
+  std::string target;      ///< compiler target: "sm_89", "gfx1100", ...
   std::string uuid;        ///< "GPU-xxxxxxxx-..." (same format as nvidia-smi)
   std::string pciBusId;    ///< "0000:01:00.0"
   std::string architecture;
@@ -36,7 +41,7 @@ struct DeviceInfo {
   bool cooperativeLaunch = false;
   bool managedMemory = false;
   bool concurrentManagedAccess = false;
-  bool memoryPools = false;  ///< cudaMallocAsync supported
+  bool memoryPools = false;  ///< gpuMallocAsync supported
   bool integrated = false;
   bool eccEnabled = false;
   bool unifiedAddressing = false;
@@ -51,8 +56,8 @@ struct DeviceInfo {
 };
 
 struct RuntimeVersions {
-  int driverApi = 0;   ///< cudaDriverGetVersion, e.g. 12040
-  int runtime = 0;     ///< cudaRuntimeGetVersion
+  int driverApi = 0;   ///< gpuDriverGetVersion, e.g. 12040
+  int runtime = 0;     ///< gpuRuntimeGetVersion
   static std::string format(int v);  ///< 12040 -> "12.4"
 };
 

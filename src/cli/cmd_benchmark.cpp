@@ -117,7 +117,7 @@ int cmdBenchmark(Context& ctx) {
     std::vector<std::string> h = {"Config", "Valid", "Median", "Mean +/- CI95", "p95", "CV"};
     std::vector<term::Table::Align> a = {term::Table::Left, term::Table::Left, term::Table::Right, term::Table::Right,
                                          term::Table::Right, term::Table::Right};
-    const bool flopsKernel = w->algorithmicTraffic().flops > 0 && w->name() == "matmul";
+    const bool flopsKernel = reportsFlops(*w);
     h.push_back(flopsKernel ? "GFLOP/s" : "Eff. GB/s"); a.push_back(term::Table::Right);
     if (!flopsKernel && peakBw > 0) { h.push_back("% peak BW"); a.push_back(term::Table::Right); }
     if (sweep) { h.push_back("Speedup"); a.push_back(term::Table::Right); }

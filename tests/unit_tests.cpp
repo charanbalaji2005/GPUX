@@ -158,7 +158,8 @@ TEST(workload_registry) {
     CHECK(w->defaultSize() >= w->minSize() && w->defaultSize() <= w->maxSize());
     CHECK(w->deviceBytesRequired(w->defaultSize()) > 0);
   }
-  CHECK_EQ(names.size(), size_t(6));
+  CHECK_EQ(names.size(), workloadNames().size());  // names are unique
+  CHECK(names.size() >= size_t(6));
   CHECK_EQ(makeWorkload("gemm")->name(), std::string("matmul"));
   CHECK_THROWS(makeWorkload("nope"), UsageError);
 }

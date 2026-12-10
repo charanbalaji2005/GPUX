@@ -30,7 +30,7 @@ src/main.cpp ── cli/ (args, app, cmd_*)            command parsing, output f
 
 The optimizer, benchmark runner, cache, history and CLI only depend on this interface, so adding a workload means writing one `.cu` file and one line in `kernels/registry.cpp`.
 
-**Error handling.** Every CUDA call goes through `GPUX_CUDA_CHECK`, which throws `gpux::CudaError` with the expression, location and a hint (missing architecture, old driver). Kernel launches are checked with `GPUX_CHECK_LAUNCH()`. Non-sticky errors (e.g. out-of-memory) are recoverable. Sticky errors (illegal address) abort the run without recording results. All resources are RAII (`DeviceBuffer`, `PinnedBuffer`, `Stream`, `Event`, `DevicePool`), and destructors never throw.
+**Error handling.** Every GPU runtime call goes through `GPUX_GPU_CHECK` (alias `GPUX_CUDA_CHECK`), which throws `gpux::GpuError` (alias `CudaError`) with the expression, location and a hint (missing architecture, old driver). Kernel launches are checked with `GPUX_CHECK_LAUNCH()`. Non-sticky errors (e.g. out-of-memory) are recoverable. Sticky errors (illegal address) abort the run without recording results. All resources are RAII (`DeviceBuffer`, `PinnedBuffer`, `Stream`, `Event`, `DevicePool`), and destructors never throw.
 
 **Validation.** Each workload's CPU reference is independent of all GPU code:
 
@@ -45,9 +45,17 @@ Outputs are poisoned (NaN / -1) before each validation run, so a kernel that doe
 
 **Persistence.** The history is append-only JSON Lines; malformed lines are skipped. The tuning cache is written via write-then-rename. The telemetry CSV is rotated at 64 MiB.
 
+## Backends
+
+All runtime calls use the `gpu*` spelling from `include/gpux/gpu_runtime.hpp`, and warp-level device code uses the helpers in `include/gpux/gpu_device.hpp`. The same sources therefore build for CUDA (NVIDIA) or HIP (AMD). See [BACKENDS.md](BACKENDS.md).
+
 ## Adding a kernel
 
-1. Create `src/kernels/mykernel.cu` with a class derived from `kern::WorkloadBase` (see `saxpy.cu` for a compact example).
-2. Add `std::unique_ptr<Workload> makeMyKernelWorkload();` to `kernels/common.hpp` and register the name in `kernels/registry.cpp`.
-3. Add the file to `GPUX_CORE_SOURCES` in `CMakeLists.txt`.
-4. Run `gpux research validate --kernel mykernel` and the GPU test suite.
+1. Create `src/kernels/mykernel.cu` with a class derived from `kern::WorkloadBase` (see `saxpy.cu` for a compact example). Besides the core interface, override:
+   * `category()` and `technique(variant)`, which `gpux list`, `compare` and `profile` show;
+   * `testSizes()`, `quickSize()` and `testSize()` if the size is not a 1-D element count (2-D/3-D grids, powers of two). The test suite and `gpux validate` use them;
+   * `footprintBytes(cfg)` if a configuration allocates extra workspace (GARA-X's memory term).
+2. Follow the portability rules: only `gpu*` runtime names, `GPUX_WARP_SIZE` and the `dev::` helpers instead of a hard-coded 32, no inline PTX, at most 1024 threads and 48 KB of shared memory per block.
+3. Declare `std::unique_ptr<Workload> makeMyKernelWorkload();` in `kernels/common.hpp` and add one line to the table in `kernels/registry.cpp`. A factory that returns `nullptr` keeps a workload registered but hidden.
+4. Add the file to `GPUX_CORE_SOURCES` in `CMakeLists.txt`.
+5. Run `gpux validate --kernel mykernel` and `ctest`. The GPU test suite runs every registered workload at all of its test sizes and every feasible configuration, and checks that poisoned outputs are rejected.

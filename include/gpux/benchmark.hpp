@@ -1,5 +1,5 @@
 #pragma once
-#include <cuda_runtime.h>
+#include "gpux/gpu_runtime.hpp"
 
 #include <optional>
 #include <string>
@@ -38,21 +38,21 @@ struct BenchResult {
 
 /// Per-run kernel times (ms), measured with CUDA events after warm-up.
 std::vector<double> timeRuns(Workload& w, const LaunchConfig& cfg, int warmup, double warmupMinMs,
-                             int iterations, cudaStream_t stream);
+                             int iterations, gpuStream_t stream);
 
 /// Full benchmark of one configuration: warm-up, timing, statistics, optional validation/energy.
 BenchResult benchmarkConfig(Workload& w, const DeviceInfo& dev, const LaunchConfig& cfg,
-                            const BenchOptions& opt, cudaStream_t stream);
+                            const BenchOptions& opt, gpuStream_t stream);
 
 /// Poison outputs, run once, validate against the CPU reference.
-Validation runAndValidate(Workload& w, const LaunchConfig& cfg, cudaStream_t stream);
+Validation runAndValidate(Workload& w, const LaunchConfig& cfg, gpuStream_t stream);
 
 /// Energy per run over a window of at least `minSeconds`.
 EnergyResult measureEnergy(Workload& w, const DeviceInfo& dev, const LaunchConfig& cfg,
-                           double minSeconds, cudaStream_t stream);
+                           double minSeconds, gpuStream_t stream);
 
 /// End-to-end latency (H2D upload + kernel + D2H download), steady_clock, ms per repetition.
 std::vector<double> timeEndToEnd(Workload& w, const LaunchConfig& cfg, int iterations,
-                                 cudaStream_t stream);
+                                 gpuStream_t stream);
 
 }  // namespace gpux

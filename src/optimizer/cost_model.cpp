@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-#include <cuda_runtime.h>
+#include "gpux/gpu_runtime.hpp"
 
 #include "gpux/error.hpp"
 
@@ -20,11 +20,11 @@ Prediction predict(const Workload& w, const LaunchConfig& cfg, const DeviceInfo&
   }
   if (!r.kernel || r.threadsPerBlock <= 0) { p.reason = "no kernel for configuration"; return p; }
 
-  cudaFuncAttributes a{};
-  cudaError_t e = cudaFuncGetAttributes(&a, r.kernel);
-  if (e != cudaSuccess) {
-    (void)cudaGetLastError();
-    p.reason = std::string("kernel not runnable on this GPU (") + cudaGetErrorString(e) + ")";
+  gpuFuncAttributes a{};
+  gpuError_t e = gpuFuncGetAttributes(&a, r.kernel);
+  if (e != gpuSuccess) {
+    (void)gpuGetLastError();
+    p.reason = std::string("kernel not runnable on this GPU (") + gpuGetErrorString(e) + ")";
     return p;
   }
   p.registersPerThread = a.numRegs;
@@ -35,9 +35,9 @@ Prediction predict(const Workload& w, const LaunchConfig& cfg, const DeviceInfo&
   if (r.gridBlocks == 0) { p.reason = "empty grid"; return p; }
 
   int active = 0;
-  e = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&active, r.kernel, r.threadsPerBlock, r.dynamicSmemBytes);
-  if (e != cudaSuccess || active <= 0) {
-    (void)cudaGetLastError();
+  e = gpuOccupancyMaxActiveBlocksPerMultiprocessor(&active, r.kernel, r.threadsPerBlock, r.dynamicSmemBytes);
+  if (e != gpuSuccess || active <= 0) {
+    (void)gpuGetLastError();
     p.reason = "zero occupancy (resources exceed one SM)";
     return p;
   }
@@ -62,6 +62,7 @@ Prediction predict(const Workload& w, const LaunchConfig& cfg, const DeviceInfo&
   const double hiding = std::min(1.0, 0.4 + 1.2 * p.occupancy);
   const double launchMs = 0.004 * r.launches;
   p.ms = std::max(tMem, tComp) / (hiding * std::max(p.waveEfficiency, 0.05)) + launchMs;
+  p.boundMs = std::max(tMem, tComp) + launchMs;
   p.feasible = true;
   return p;
 }

@@ -21,10 +21,16 @@ namespace cli {
 
 namespace {
 
+// Three sizes per kernel: default/4, default/2 and the default (clamped to the valid range).
 std::vector<size_t> defaultSizes(const std::string& k) {
-  if (k == "matmul") return {512, 1024, 2048};
-  if (k == "transpose") return {2048, 4096, 8192};
-  return {size_t{1} << 22, size_t{1} << 24, size_t{1} << 26};
+  auto w = makeWorkload(k);
+  std::vector<size_t> out;
+  for (size_t div : {size_t{4}, size_t{2}, size_t{1}}) {
+    size_t n = std::max(w->minSize(), w->defaultSize() / div);
+    n = std::min(n, w->maxSize());
+    if (std::find(out.begin(), out.end(), n) == out.end()) out.push_back(n);
+  }
+  return out;
 }
 
 std::string outDir(const Context& ctx) {
@@ -145,9 +151,9 @@ int validateAll(Context& ctx) {
   t.headers({"Kernel", "Size", "Configs", "Passed", "Failed", "Worst error / tolerance"});
   for (const auto& kname : selectedKernels(ctx, {})) {
     auto w = makeWorkload(kname);
-    std::vector<size_t> sizes = w->name() == "matmul" || w->name() == "transpose"
-                                    ? std::vector<size_t>{1, 7, 33, 100, 257}
-                                    : std::vector<size_t>{1, 31, 1000, 4097, (size_t{1} << 20) + 3};
+    std::vector<size_t> sizes;
+    for (const auto& s : ctx.args.getList("sizes")) sizes.push_back(static_cast<size_t>(parseCount(s)));
+    if (sizes.empty()) sizes = w->testSizes();
     for (size_t size : sizes) {
       w->setup(size, 1234 + size, d);
       Stream s;
@@ -175,8 +181,8 @@ int validateAll(Context& ctx) {
 int cmdResearch(Context& ctx) {
   const std::string sub = ctx.args.positional.empty() ? "" : toLower(ctx.args.positional[0]);
   if (sub == "run")
-    return runStudy(ctx, {Strategy::Exhaustive, Strategy::Adaptive, Strategy::Random, Strategy::Fixed},
-                    "Research run: adaptive vs exhaustive vs random vs fixed");
+    return runStudy(ctx, {Strategy::Exhaustive, Strategy::GaraX, Strategy::Adaptive, Strategy::Random, Strategy::Fixed},
+                    "Research run: GARA-X vs GARA vs exhaustive vs random vs fixed");
   if (sub == "ablation")
     return runStudy(ctx, {Strategy::Exhaustive, Strategy::Adaptive, Strategy::AdaptiveNoHalving, Strategy::AdaptiveNoModel},
                     "Ablation: cost model and successive halving");
@@ -188,6 +194,15 @@ int cmdResearch(Context& ctx) {
 }  // namespace
 
 void registerResearchCommands() {
+  registry().push_back(
+      {"validate", "Check every feasible configuration of every kernel against the CPU reference engine",
+       "gpux validate [--all | --kernel K] [--sizes A,B]",
+       {{"kernel", true, "K[,K]", "kernels (default: all)"},
+        {"all", false, "", "all kernels"},
+        {"sizes", true, "A,B,..", "sizes to test (default: each kernel's edge-case test sizes)"}},
+       {"gpux validate --all", "gpux validate --kernel fft,spmv"},
+       {},
+       validateAll});
   registry().push_back(
       {"research", "Reproducible experiments: strategy comparison, ablation, validation",
        "gpux research <run|ablation|validate|env> [--kernel K | --all] [--sizes A,B] [--repeats R] [--out DIR]",

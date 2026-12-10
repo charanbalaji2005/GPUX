@@ -1,6 +1,6 @@
 #include "gpux/device.hpp"
 
-#include <cuda_runtime.h>
+#include "gpux/gpu_runtime.hpp"
 
 #include <cstdio>
 
@@ -9,15 +9,43 @@
 namespace gpux {
 
 namespace {
-int attr(cudaDeviceAttr a, int dev) {
+#if defined(GPUX_BACKEND_HIP)
+constexpr const char* kSmiTool = "amd-smi";
+#else
+constexpr const char* kSmiTool = "nvidia-smi";
+#endif
+
+int attr(gpuDeviceAttr a, int dev) {
   int v = 0;
-  if (cudaDeviceGetAttribute(&v, a, dev) != cudaSuccess) {
-    (void)cudaGetLastError();  // attribute unknown to this driver: report as 0 ("N/A")
+  if (gpuDeviceGetAttribute(&v, a, dev) != gpuSuccess) {
+    (void)gpuGetLastError();  // attribute unknown to this driver: report as 0 ("N/A")
     return 0;
   }
   return v;
 }
 }  // namespace
+
+#if defined(GPUX_BACKEND_HIP)
+// "gfx1100:sramecc-:xnack-" -> "gfx1100"
+std::string amdTarget(const char* gcnArchName) {
+  std::string t = gcnArchName ? gcnArchName : "";
+  const auto colon = t.find(':');
+  return colon == std::string::npos ? t : t.substr(0, colon);
+}
+
+std::string amdFamily(const std::string& gfx) {
+  auto starts = [&](const char* p) { return gfx.rfind(p, 0) == 0; };
+  if (starts("gfx94") || starts("gfx95")) return "CDNA 3";
+  if (starts("gfx90a")) return "CDNA 2";
+  if (starts("gfx908")) return "CDNA";
+  if (starts("gfx12")) return "RDNA 4";
+  if (starts("gfx11")) return "RDNA 3";
+  if (starts("gfx103")) return "RDNA 2";
+  if (starts("gfx101")) return "RDNA";
+  if (starts("gfx9")) return "GCN 5 (Vega)";
+  return "AMD " + gfx;
+}
+#endif
 
 std::string architectureName(int major, int minor) {
   switch (major) {
@@ -65,18 +93,20 @@ std::string RuntimeVersions::format(int v) {
 
 int deviceCount() {
   int n = 0;
-  cudaError_t e = cudaGetDeviceCount(&n);
-  if (e == cudaErrorNoDevice || e == cudaErrorInsufficientDriver) {
-    (void)cudaGetLastError();
-    if (e == cudaErrorInsufficientDriver) {
+  gpuError_t e = gpuGetDeviceCount(&n);
+  if (e == gpuErrorNoDevice || e == gpuErrorInsufficientDriver) {
+    (void)gpuGetLastError();
+    if (e == gpuErrorInsufficientDriver) {
       int drv = 0;
-      if (cudaDriverGetVersion(&drv) != cudaSuccess) (void)cudaGetLastError();
+      if (gpuDriverGetVersion(&drv) != gpuSuccess) (void)gpuGetLastError();
       if (drv == 0)
-        throw CudaError(e, "no NVIDIA driver found. Install the NVIDIA GPU driver (check with 'nvidia-smi').");
+        throw GpuError(e, std::string("no ") + GPUX_VENDOR_NAME + " GPU driver found. Install the driver (check with " +
+                              kSmiTool + ").");
       int rt = 0;
-      (void)cudaRuntimeGetVersion(&rt);
-      throw CudaError(e, "the NVIDIA driver supports CUDA " + RuntimeVersions::format(drv) + " but GPUX was built with CUDA " +
-                             RuntimeVersions::format(rt) + ". Update the GPU driver.");
+      (void)gpuRuntimeGetVersion(&rt);
+      throw GpuError(e, std::string("the ") + GPUX_VENDOR_NAME + " driver supports " + GPUX_BACKEND_NAME + " " +
+                            RuntimeVersions::format(drv) + " but GPUX was built with " + GPUX_BACKEND_NAME + " " +
+                            RuntimeVersions::format(rt) + ". Update the GPU driver.");
     }
     return 0;
   }
@@ -87,9 +117,9 @@ int deviceCount() {
 DeviceInfo queryDevice(int i) {
   int n = deviceCount();
   if (i < 0 || i >= n)
-    throw UsageError("device index " + std::to_string(i) + " out of range (found " + std::to_string(n) + " CUDA device(s))");
-  cudaDeviceProp p{};
-  GPUX_CUDA_CHECK(cudaGetDeviceProperties(&p, i));
+    throw UsageError("device index " + std::to_string(i) + " out of range (found " + std::to_string(n) + " GPU device(s))");
+  gpuDeviceProp p{};
+  GPUX_CUDA_CHECK(gpuGetDeviceProperties(&p, i));
   DeviceInfo d;
   d.index = i;
   d.name = p.name;
@@ -100,47 +130,62 @@ DeviceInfo queryDevice(int i) {
                 u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
   d.uuid = uuid;
   char bus[32] = {0};
-  if (cudaDeviceGetPCIBusId(bus, sizeof bus, i) == cudaSuccess) d.pciBusId = bus;
-  else (void)cudaGetLastError();
-  d.ccMajor = attr(cudaDevAttrComputeCapabilityMajor, i);
-  d.ccMinor = attr(cudaDevAttrComputeCapabilityMinor, i);
+  if (gpuDeviceGetPCIBusId(bus, sizeof bus, i) == gpuSuccess) d.pciBusId = bus;
+  else (void)gpuGetLastError();
+  d.ccMajor = attr(gpuDevAttrComputeCapabilityMajor, i);
+  d.ccMinor = attr(gpuDevAttrComputeCapabilityMinor, i);
+  d.backend = GPUX_BACKEND_NAME;
+  d.vendor = GPUX_VENDOR_NAME;
+  d.smCount = attr(gpuDevAttrMultiProcessorCount, i);
+#if defined(GPUX_BACKEND_HIP)
+  d.target = amdTarget(p.gcnArchName);
+  d.architecture = amdFamily(d.target);
+  // 64 FP32 lanes per compute unit; RDNA 3/4 can dual-issue FP32, which doubles the peak.
+  d.coresPerSM = (d.target.rfind("gfx11", 0) == 0 || d.target.rfind("gfx12", 0) == 0) ? 128 : 64;
+#else
+  d.target = "sm_" + std::to_string(d.ccMajor) + std::to_string(d.ccMinor);
   d.architecture = architectureName(d.ccMajor, d.ccMinor);
-  d.smCount = attr(cudaDevAttrMultiProcessorCount, i);
   d.coresPerSM = fp32CoresPerSM(d.ccMajor, d.ccMinor);
-  d.warpSize = attr(cudaDevAttrWarpSize, i);
-  d.maxThreadsPerBlock = attr(cudaDevAttrMaxThreadsPerBlock, i);
-  d.maxThreadsPerSM = attr(cudaDevAttrMaxThreadsPerMultiProcessor, i);
-  d.maxBlocksPerSM = attr(cudaDevAttrMaxBlocksPerMultiprocessor, i);
-  d.maxBlockDim[0] = attr(cudaDevAttrMaxBlockDimX, i);
-  d.maxBlockDim[1] = attr(cudaDevAttrMaxBlockDimY, i);
-  d.maxBlockDim[2] = attr(cudaDevAttrMaxBlockDimZ, i);
-  d.maxGridDim[0] = attr(cudaDevAttrMaxGridDimX, i);
-  d.maxGridDim[1] = attr(cudaDevAttrMaxGridDimY, i);
-  d.maxGridDim[2] = attr(cudaDevAttrMaxGridDimZ, i);
-  d.sharedPerBlock = static_cast<size_t>(attr(cudaDevAttrMaxSharedMemoryPerBlock, i));
-  d.sharedPerBlockOptin = static_cast<size_t>(attr(cudaDevAttrMaxSharedMemoryPerBlockOptin, i));
-  d.sharedPerSM = static_cast<size_t>(attr(cudaDevAttrMaxSharedMemoryPerMultiprocessor, i));
-  d.regsPerBlock = attr(cudaDevAttrMaxRegistersPerBlock, i);
-  d.regsPerSM = attr(cudaDevAttrMaxRegistersPerMultiprocessor, i);
-  d.l2Bytes = static_cast<size_t>(attr(cudaDevAttrL2CacheSize, i));
-  d.totalMemBytes = p.totalGlobalMem;
-  d.memBusWidthBits = attr(cudaDevAttrGlobalMemoryBusWidth, i);
-  d.memClockKHz = attr(cudaDevAttrMemoryClockRate, i);
-  d.smClockKHz = attr(cudaDevAttrClockRate, i);
-  d.asyncEngines = attr(cudaDevAttrAsyncEngineCount, i);
-  d.concurrentKernels = attr(cudaDevAttrConcurrentKernels, i) != 0;
-  d.cooperativeLaunch = attr(cudaDevAttrCooperativeLaunch, i) != 0;
-  d.managedMemory = attr(cudaDevAttrManagedMemory, i) != 0;
-  d.concurrentManagedAccess = attr(cudaDevAttrConcurrentManagedAccess, i) != 0;
-#if CUDART_VERSION >= 11020
-  d.memoryPools = attr(cudaDevAttrMemoryPoolsSupported, i) != 0;
 #endif
-  d.integrated = attr(cudaDevAttrIntegrated, i) != 0;
-  d.eccEnabled = attr(cudaDevAttrEccEnabled, i) != 0;
-  d.unifiedAddressing = attr(cudaDevAttrUnifiedAddressing, i) != 0;
-  d.tccDriver = attr(cudaDevAttrTccDriver, i) != 0;
+  d.warpSize = attr(gpuDevAttrWarpSize, i);
+  d.maxThreadsPerBlock = attr(gpuDevAttrMaxThreadsPerBlock, i);
+  d.maxThreadsPerSM = attr(gpuDevAttrMaxThreadsPerMultiProcessor, i);
+  d.maxBlocksPerSM = attr(gpuDevAttrMaxBlocksPerMultiprocessor, i);
+  d.maxBlockDim[0] = attr(gpuDevAttrMaxBlockDimX, i);
+  d.maxBlockDim[1] = attr(gpuDevAttrMaxBlockDimY, i);
+  d.maxBlockDim[2] = attr(gpuDevAttrMaxBlockDimZ, i);
+  d.maxGridDim[0] = attr(gpuDevAttrMaxGridDimX, i);
+  d.maxGridDim[1] = attr(gpuDevAttrMaxGridDimY, i);
+  d.maxGridDim[2] = attr(gpuDevAttrMaxGridDimZ, i);
+  d.sharedPerBlock = static_cast<size_t>(attr(gpuDevAttrMaxSharedMemoryPerBlock, i));
+  d.sharedPerBlockOptin = static_cast<size_t>(attr(gpuDevAttrMaxSharedMemoryPerBlockOptin, i));
+  d.sharedPerSM = static_cast<size_t>(attr(gpuDevAttrMaxSharedMemoryPerMultiprocessor, i));
+  d.regsPerBlock = attr(gpuDevAttrMaxRegistersPerBlock, i);
+  d.regsPerSM = attr(gpuDevAttrMaxRegistersPerMultiprocessor, i);
+  d.l2Bytes = static_cast<size_t>(attr(gpuDevAttrL2CacheSize, i));
+  d.totalMemBytes = p.totalGlobalMem;
+  d.memBusWidthBits = attr(gpuDevAttrGlobalMemoryBusWidth, i);
+  d.memClockKHz = attr(gpuDevAttrMemoryClockRate, i);
+  d.smClockKHz = attr(gpuDevAttrClockRate, i);
+  d.asyncEngines = attr(gpuDevAttrAsyncEngineCount, i);
+  d.concurrentKernels = attr(gpuDevAttrConcurrentKernels, i) != 0;
+  d.cooperativeLaunch = attr(gpuDevAttrCooperativeLaunch, i) != 0;
+  d.managedMemory = attr(gpuDevAttrManagedMemory, i) != 0;
+  d.concurrentManagedAccess = attr(gpuDevAttrConcurrentManagedAccess, i) != 0;
+#if defined(GPUX_BACKEND_HIP) || CUDART_VERSION >= 11020
+  d.memoryPools = attr(gpuDevAttrMemoryPoolsSupported, i) != 0;
+#endif
+  d.integrated = attr(gpuDevAttrIntegrated, i) != 0;
+  d.eccEnabled = attr(gpuDevAttrEccEnabled, i) != 0;
+  d.unifiedAddressing = attr(gpuDevAttrUnifiedAddressing, i) != 0;
+  d.tccDriver = attr(gpuDevAttrTccDriver, i) != 0;
+#if defined(GPUX_BACKEND_HIP)
+  // Matrix cores: CDNA (MFMA) and RDNA 3+ (WMMA).
+  d.tensorCoresByArch = d.architecture.rfind("CDNA", 0) == 0 || d.architecture == "RDNA 3" || d.architecture == "RDNA 4";
+#else
   // Tensor Cores exist from Volta (7.0) on, but some SKUs (e.g. GTX 16-series, cc 7.5) omit them.
   d.tensorCoresByArch = d.ccMajor >= 7;
+#endif
   return d;
 }
 
@@ -153,21 +198,23 @@ std::vector<DeviceInfo> queryAllDevices() {
 
 RuntimeVersions runtimeVersions() {
   RuntimeVersions r;
-  if (cudaDriverGetVersion(&r.driverApi) != cudaSuccess) { (void)cudaGetLastError(); r.driverApi = 0; }
-  if (cudaRuntimeGetVersion(&r.runtime) != cudaSuccess) { (void)cudaGetLastError(); r.runtime = 0; }
+  if (gpuDriverGetVersion(&r.driverApi) != gpuSuccess) { (void)gpuGetLastError(); r.driverApi = 0; }
+  if (gpuRuntimeGetVersion(&r.runtime) != gpuSuccess) { (void)gpuGetLastError(); r.runtime = 0; }
   return r;
 }
 
 void memoryInfo(size_t& freeBytes, size_t& totalBytes) {
-  GPUX_CUDA_CHECK(cudaMemGetInfo(&freeBytes, &totalBytes));
+  GPUX_CUDA_CHECK(gpuMemGetInfo(&freeBytes, &totalBytes));
 }
 
 void selectDevice(int index) {
   int n = deviceCount();
-  if (n == 0) throw Error("no CUDA-capable NVIDIA GPU detected (check the driver with nvidia-smi)");
+  if (n == 0)
+    throw Error(std::string("no ") + GPUX_VENDOR_NAME + " GPU detected by the " + GPUX_BACKEND_NAME +
+                " runtime (check the driver with " + kSmiTool + ")");
   if (index < 0 || index >= n)
     throw UsageError("device index " + std::to_string(index) + " out of range (found " + std::to_string(n) + ")");
-  GPUX_CUDA_CHECK(cudaSetDevice(index));
+  GPUX_CUDA_CHECK(gpuSetDevice(index));
 }
 
 }  // namespace gpux

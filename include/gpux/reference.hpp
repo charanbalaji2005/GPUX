@@ -1,5 +1,6 @@
 #pragma once
-// Established NVIDIA libraries used ONLY as external reference points.
+// Established vendor libraries (NVIDIA: cuBLAS/CUB/Thrust, AMD: hipBLAS/hipCUB/rocThrust)
+// used ONLY as external reference points.
 // They are never used inside GPUX's own kernels or optimizer.
 #include <optional>
 #include <string>

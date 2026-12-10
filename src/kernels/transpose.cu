@@ -42,6 +42,16 @@ class TransposeWorkload final : public kern::WorkloadBase {
   std::string sizeMeaning() const override { return "matrix dimension N (N x N)"; }
   size_t defaultSize() const override { return 8192; }
   size_t maxSize() const override { return 32768; }
+  std::string category() const override { return "linear-algebra"; }
+  std::vector<size_t> testSizes() const override { return {1, 2, 7, 31, 33, 64, 100, 257}; }
+  size_t quickSize() const override { return 64; }
+  size_t testSize() const override { return 512; }
+  std::string technique(const std::string& v) const override {
+    if (v == "naive") return "direct copy with strided stores";
+    if (v == "tiled") return "shared-memory staging (coalesced both ways)";
+    if (v == "padded") return "shared-memory staging + bank-conflict padding";
+    return "";
+  }
   size_t deviceBytesRequired(size_t n) const override { return 2 * n * n * sizeof(float); }
 
   void setup(size_t size, uint64_t seed, const DeviceInfo& dev) override {
@@ -52,7 +62,7 @@ class TransposeWorkload final : public kern::WorkloadBase {
     dIn_.allocate(size * size);
     dOut_.allocate(size * size);
     uploadInputs(nullptr);
-    GPUX_CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    GPUX_CUDA_CHECK(gpuStreamSynchronize(nullptr));
   }
   void release() override {
     dIn_.reset(); dOut_.reset();
@@ -94,7 +104,7 @@ class TransposeWorkload final : public kern::WorkloadBase {
     return t;
   }
 
-  void run(const LaunchConfig& c, cudaStream_t s) override {
+  void run(const LaunchConfig& c, gpuStream_t s) override {
     check(c);
     const unsigned g = static_cast<unsigned>(kern::ceilDiv(size_, kTile));
     dim3 grid(g, g), block(kTile, c.param);
@@ -107,22 +117,22 @@ class TransposeWorkload final : public kern::WorkloadBase {
     ran_ = true;
   }
 
-  void poisonOutputs(cudaStream_t s) override { dOut_.fillBytes(0xFF, s); }
+  void poisonOutputs(gpuStream_t s) override { dOut_.fillBytes(0xFF, s); }
 
   Validation validate() override {
     requireRun();
     const size_t n = size_;
     hOut_.resize(n * n);
     dOut_.download(hOut_.data(), n * n, nullptr);
-    GPUX_CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    GPUX_CUDA_CHECK(gpuStreamSynchronize(nullptr));
     kern::ErrorTracker tr;
     for (size_t r = 0; r < n; ++r)
       for (size_t c = 0; c < n; ++c) tr.check(r * n + c, hOut_[r * n + c], hIn_[c * n + r], 0.0);
     return tr.finish();
   }
 
-  void uploadInputs(cudaStream_t s) override { dIn_.upload(hIn_.data(), hIn_.size(), s); }
-  void downloadOutputs(cudaStream_t s) override {
+  void uploadInputs(gpuStream_t s) override { dIn_.upload(hIn_.data(), hIn_.size(), s); }
+  void downloadOutputs(gpuStream_t s) override {
     hOut_.resize(size_ * size_);
     dOut_.download(hOut_.data(), hOut_.size(), s);
   }

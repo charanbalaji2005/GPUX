@@ -26,18 +26,97 @@ LaunchConfig LaunchConfig::parse(const std::string& s) {
   return c;
 }
 
+namespace {
+size_t clampSize(const Workload& w, size_t n) {
+  if (n < w.minSize()) return w.minSize();
+  if (n > w.maxSize()) return w.maxSize();
+  return n;
+}
+}  // namespace
+
+std::vector<size_t> Workload::testSizes() const {
+  std::vector<size_t> out;
+  for (size_t n : {size_t{1}, size_t{2}, size_t{31}, size_t{255}, size_t{257}, size_t{1000}, size_t{4097},
+                   (size_t{1} << 18) + 7, size_t{1} << 20}) {
+    const size_t c = clampSize(*this, n);
+    if (std::find(out.begin(), out.end(), c) == out.end()) out.push_back(c);
+  }
+  return out;
+}
+size_t Workload::quickSize() const { return clampSize(*this, 4096); }
+size_t Workload::testSize() const { return clampSize(*this, size_t{1} << 20); }
+
+namespace {
+
+using Factory = std::unique_ptr<Workload> (*)();
+
+struct Entry {
+  const char* name;
+  std::vector<const char*> aliases;
+  Factory make;
+};
+
+// Every workload GPUX knows. A factory that returns nullptr is a workload that is
+// declared but not implemented in this build; it is hidden from every listing.
+const std::vector<Entry>& registry() {
+  static const std::vector<Entry> r = {
+      // linear algebra
+      {"matmul", {"gemm", "sgemm"}, &makeMatmulWorkload},
+      {"gemv", {"sgemv", "matvec"}, &makeGemvWorkload},
+      {"transpose", {}, &makeTransposeWorkload},
+      // parallel primitives
+      {"reduction", {"reduce", "sum"}, &makeReductionWorkload},
+      {"scan", {"prefix-sum", "prefixsum"}, &makeScanWorkload},
+      {"histogram", {"hist"}, &makeHistogramWorkload},
+      // sorting
+      {"radixsort", {"radix-sort", "sort"}, &makeRadixSortWorkload},
+      {"bitonicsort", {"bitonic-sort", "bitonic"}, &makeBitonicSortWorkload},
+      // memory operations
+      {"saxpy", {"axpy", "elementwise"}, &makeSaxpyWorkload},
+      {"gather", {}, &makeGatherWorkload},
+      {"scatter", {}, &makeScatterWorkload},
+      // image processing
+      {"conv2d", {"convolution", "conv"}, &makeConv2dWorkload},
+      {"sobel", {"edge", "edge-detection"}, &makeSobelWorkload},
+      // stencils, solvers and physics
+      {"jacobi", {}, &makeJacobiWorkload},
+      {"heat3d", {"heat", "heat-diffusion"}, &makeHeat3dWorkload},
+      {"nbody", {"n-body"}, &makeNbodyWorkload},
+      // sparse
+      {"spmv", {"csr-spmv"}, &makeSpmvWorkload},
+      {"cg", {"conjugate-gradient"}, &makeCgWorkload},
+      // graph
+      {"bfs", {}, &makeBfsWorkload},
+      {"pagerank", {"page-rank"}, &makePagerankWorkload},
+      {"sssp", {"shortest-path", "bellman-ford"}, &makeSsspWorkload},
+      // spectral and numerical
+      {"fft", {}, &makeFftWorkload},
+      {"integrate", {"integration", "simpson"}, &makeIntegrateWorkload},
+  };
+  return r;
+}
+
+bool implemented(const Entry& e) { return e.make() != nullptr; }
+
+}  // namespace
+
 std::vector<std::string> workloadNames() {
-  return {"matmul", "reduction", "transpose", "saxpy", "histogram", "scan"};
+  std::vector<std::string> v;
+  for (const auto& e : registry())
+    if (implemented(e)) v.push_back(e.name);
+  return v;
 }
 
 std::unique_ptr<Workload> makeWorkload(const std::string& name) {
   const std::string n = toLower(name);
-  if (n == "matmul" || n == "gemm" || n == "sgemm") return makeMatmulWorkload();
-  if (n == "reduction" || n == "reduce" || n == "sum") return makeReductionWorkload();
-  if (n == "transpose") return makeTransposeWorkload();
-  if (n == "saxpy" || n == "axpy" || n == "elementwise") return makeSaxpyWorkload();
-  if (n == "histogram" || n == "hist") return makeHistogramWorkload();
-  if (n == "scan" || n == "prefix-sum" || n == "prefixsum") return makeScanWorkload();
+  for (const auto& e : registry()) {
+    bool match = n == e.name;
+    for (const char* a : e.aliases) match = match || n == a;
+    if (!match) continue;
+    auto w = e.make();
+    if (!w) throw UsageError("kernel '" + std::string(e.name) + "' is not implemented in this build");
+    return w;
+  }
   std::string known;
   for (const auto& w : workloadNames()) known += (known.empty() ? "" : ", ") + w;
   throw UsageError("unknown kernel '" + name + "' (available: " + known + ")");

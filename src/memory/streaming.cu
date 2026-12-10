@@ -92,10 +92,10 @@ StreamResult streamProcess(const DeviceInfo& dev, const StreamOptions& opt) {
     if (opt.pinned) sl.pinned.allocate(chunk);
     else sl.pageable.resize(chunk);
     sl.stream = std::make_unique<Stream>();
-    sl.done = std::make_unique<Event>(cudaEventDisableTiming);
+    sl.done = std::make_unique<Event>(gpuEventDisableTiming);
   }
   DeviceBuffer<unsigned long long> dHist(256);
-  GPUX_CUDA_CHECK(cudaMemset(dHist.get(), 0, dHist.bytes()));
+  GPUX_CUDA_CHECK(gpuMemset(dHist.get(), 0, dHist.bytes()));
 
   const bool synthetic = opt.filePath.empty();
   std::vector<std::vector<unsigned long long>> slotHist;
@@ -133,17 +133,17 @@ StreamResult streamProcess(const DeviceInfo& dev, const StreamOptions& opt) {
       if (m == chunk) for (int b = 0; b < 256; ++b) expected[static_cast<size_t>(b)] += slotHist[k][static_cast<size_t>(b)];
       else cpuHistogram(sl.host(), m, expected);
     }
-    GPUX_CUDA_CHECK(cudaMemcpyAsync(sl.dev.get(), sl.host(), m, cudaMemcpyHostToDevice, *sl.stream));
+    GPUX_CUDA_CHECK(gpuMemcpyAsync(sl.dev.get(), sl.host(), m, gpuMemcpyHostToDevice, *sl.stream));
     byteHistogram<<<grid, threads, 0, *sl.stream>>>(sl.dev.get(), m, dHist.get());
     GPUX_CHECK_LAUNCH();
     sl.done->record(*sl.stream);
     sl.inFlight = true;
   }
-  GPUX_CUDA_CHECK(cudaDeviceSynchronize());
+  GPUX_CUDA_CHECK(gpuDeviceSynchronize());
   res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
   res.histogram.assign(256, 0);
-  GPUX_CUDA_CHECK(cudaMemcpy(res.histogram.data(), dHist.get(), dHist.bytes(), cudaMemcpyDeviceToHost));
+  GPUX_CUDA_CHECK(gpuMemcpy(res.histogram.data(), dHist.get(), dHist.bytes(), gpuMemcpyDeviceToHost));
   uint64_t count = 0;
   for (int b = 0; b < 256; ++b) {
     res.checksum += static_cast<uint64_t>(b) * res.histogram[static_cast<size_t>(b)];

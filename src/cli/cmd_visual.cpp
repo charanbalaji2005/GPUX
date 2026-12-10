@@ -244,7 +244,7 @@ int cmdHeatmap(Context& ctx) {
              std::to_string(p.registersPerThread), fmtBytes(static_cast<double>(p.staticSmemBytes))});
     }
     std::cout << t.render()
-              << term::dim("  Estimated with cudaOccupancyMaxActiveBlocksPerMultiprocessor from the compiled kernels' real register and\n"
+              << term::dim("  Estimated with the runtime occupancy API from the compiled kernels' real register and\n"
                            "  shared-memory usage. Per-SM *measured* activity requires profiler counters (Nsight Compute) and is not shown.")
               << "\n";
     return 0;

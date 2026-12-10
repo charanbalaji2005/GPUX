@@ -55,7 +55,7 @@ struct PoolBenchResult {
   double usPerOp = 0;
   std::string note;
 };
-/// Allocation-churn benchmark: cudaMalloc/cudaFree vs DevicePool vs cudaMallocAsync.
+/// Allocation-churn benchmark: gpuMalloc/gpuFree vs DevicePool vs gpuMallocAsync.
 std::vector<PoolBenchResult> benchmarkAllocators(const DeviceInfo& dev, int operations, uint64_t seed);
 
 }  // namespace gpux

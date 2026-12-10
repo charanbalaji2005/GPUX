@@ -11,6 +11,7 @@ struct Prediction {
   bool feasible = false;
   std::string reason;          ///< why infeasible
   double ms = 0.0;             ///< modelled time (only meaningful for ranking)
+  double boundMs = 0.0;        ///< roofline lower bound: modelled traffic at peak rates, no occupancy/wave penalty
   double occupancy = 0.0;      ///< active warps / max warps per SM (theoretical)
   int activeBlocksPerSM = 0;
   double waveEfficiency = 0.0; ///< useful fraction of the last partial wave
@@ -19,7 +20,7 @@ struct Prediction {
 };
 
 /// Roofline time estimate corrected for theoretical occupancy and wave quantisation.
-/// Uses cudaFuncGetAttributes and cudaOccupancyMaxActiveBlocksPerMultiprocessor,
+/// Uses gpuFuncGetAttributes and gpuOccupancyMaxActiveBlocksPerMultiprocessor,
 /// so it also detects configurations the device or binary cannot run.
 Prediction predict(const Workload& w, const LaunchConfig& cfg, const DeviceInfo& dev);
 

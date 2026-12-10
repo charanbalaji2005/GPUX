@@ -189,7 +189,7 @@ std::string heading(const std::string& title) {
 }
 
 std::string banner(const std::string& subtitle) {
-  std::string top = accent(bold("GPUX")) + dim("  Adaptive GPU Performance Extension Framework");
+  std::string top = accent(bold("GPUX")) + dim("  Adaptive GPU Computing Framework");
   return top + (subtitle.empty() ? "" : "\n" + dim(subtitle)) + "\n";
 }
 

@@ -68,3 +68,78 @@ Exhaustive search costs |F| validations plus |F|·R timed runs. GARA costs k val
 * The model's traffic and instruction weights are heuristics written per variant; they rank, they do not predict.
 * Size buckets (√2 apart) assume performance is smooth in *n* between nearby sizes.
 * Halving can discard a candidate whose short early measurements were noisy. Increasing the base round length reduces this.
+
+---
+
+# GARA-X — GPU Adaptive Resource Allocation, Cross-Architecture
+
+GARA-X is the default strategy from GPUX 2.0 (`--strategy gara-x`). Like GARA, it uses only analytical models and measurements, with no machine learning. It differs from GARA in four ways:
+
+1. it minimises an explicit, normalised multi-objective cost instead of a single metric;
+2. it calibrates the static model against every measurement it makes;
+3. it decides *when to stop searching* by comparing the best gain still possible with the cost of the next measurement;
+4. its feasibility checks and kernels make no assumption about the warp width, so the same search runs on NVIDIA (32-lane warps) and AMD (32- or 64-lane wavefronts).
+
+## Cost function
+
+For a configuration *c* with baseline *b* (the workload's naive configuration):
+
+```
+C(c) = α·T̂(c) + β·Ê(c) + γ·M̂(c) + δ·Ô
+
+T̂(c) = T(c) / T(b)                  median kernel time
+Ê(c) = E(c) / E(b)                  joules per run (NVML), only when β > 0
+M̂(c) = M(c) / M(b)                  device-memory footprint (Workload::footprintBytes)
+Ô    = O / (N · T(b))               search wall time O, amortised over N expected runs (--runs, default 10 000)
+```
+
+Every term is dimensionless and equals 1 for the baseline (Ô = 0 for the baseline, because keeping it needs no search), so the weights compare like with like. That is the normalisation the different units need.
+
+With α = δ = 1 and β = γ = 0 (the `performance` preset), *C* has a direct meaning. It is the wall time of "tune, then run *N* times" divided by the wall time of "run the baseline *N* times". C < 1 means tuning paid for itself.
+
+| `--mode` | α, β, γ, δ |
+|---|---|
+| performance (default) | 1, 0, 0, 1 |
+| energy | 0, 1, 0, 1 |
+| balanced | 1, 1, 0, 1 |
+| thermal | 0.5, 1, 0, 1 |
+
+`--weights a,b,g,d` overrides the preset. `--mem-limit BYTES` is a hard constraint: configurations with a larger footprint are infeasible.
+
+## Search
+
+```
+procedure GARA-X(w, d, weights, N)
+  F ← { c ∈ C(w) : feasible(c, d), footprint(c) ≤ mem-limit }      # compiled-kernel limits, occupancy > 0
+  validate and measure the baseline b (5 runs)                     # all normalisation is relative to b
+  s ← T(b) / T̂_model(b)                                            # model calibration, updated after every measurement
+  incumbent ← b
+  while candidates remain and evaluations < 3·sqrt(|F|) + 3:
+      order the rest by predicted cost α·s·T̂_model(c)/T(b) + γ·M̂(c)
+      s_min ← min(1, smallest measured/predicted ratio so far)      # optimistic: a bound must not inherit slow kernels' inefficiency
+      best_case ← α·s_min·min_c Bound(c)/T(b) + γ·min_c M̂(c)    # roofline bound: no occupancy or wave penalty
+      if C(incumbent) − best_case ≤ δ · t_eval / (N · T(b)): stop  # even a perfect kernel would not repay one more measurement
+      if 4 evaluations in a row improved nothing by > 1%: stop
+      c ← next candidate; validate (wrong results are never timed); measure 5 runs
+      s ← geometric mean of measured/predicted over all measurements
+      if C(c) < 0.99 · C(incumbent): incumbent ← c
+  confirm: successive halving among the 4 best measured (6, 12, ... runs), down to 1 finalist (3 if β > 0)
+  if β > 0: measure E for the finalists and the baseline; pick the lowest full cost
+  re-measure the winner and the baseline independently (interleaved)
+  keep the baseline unless the winner's run cost (C without Ô) is more than 2% lower
+```
+
+The stopping rule is what the δ·O term buys. On a kernel that runs for 30 ms, tuning time is negligible against *N* runs, so GARA-X keeps searching until the patience or budget limit. On a kernel that runs for 50 µs, one more measurement can cost more than it could ever save, so GARA-X stops early. `--runs` controls this trade-off.
+
+## Output
+
+`gpux autotune --strategy gara-x` prints the cost table (T̂, Ê, M̂ and Ô for the baseline and the selection), the total *C*, why the search stopped, and the learned calibration factor (measured/predicted time). The history record stores the same data under `gara_x`.
+
+## Evaluating GARA-X
+
+`gpux research run` now compares GARA-X with GARA, exhaustive search (the oracle), random search and the fixed default. It reports regret against the oracle and search cost for each strategy. Whether GARA-X is better than GARA has to be shown with those experiments on your hardware; it is not claimed here.
+
+Known limits:
+
+* The energy term is measured only for the finalists, because measuring it costs about 1 s per configuration. During the search, time is used as its proxy (E = P·T), which can miss a configuration that is slower but draws much less power.
+* The roofline bound used by the stopping rule comes from the same per-variant traffic model, so a model that over-estimates traffic can stop the search too early. The calibration factor corrects the scale of the model, but not its ranking errors.

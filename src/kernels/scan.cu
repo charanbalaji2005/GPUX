@@ -34,7 +34,7 @@ __global__ void scanHillis(const int* in, int* out, int* blockSums, size_t n) {
 
 template <int ITEMS>
 __global__ void scanWarp(const int* in, int* out, int* blockSums, size_t n) {
-  __shared__ int warpTotals[32];
+  __shared__ int warpTotals[dev::kMaxWarpsPerBlock];
   const int tid = threadIdx.x;
   const size_t base = (static_cast<size_t>(blockIdx.x) * blockDim.x + tid) * ITEMS;
   int v[ITEMS];
@@ -45,23 +45,14 @@ __global__ void scanWarp(const int* in, int* out, int* blockSums, size_t n) {
     run += idx < n ? in[idx] : 0;
     v[k] = run;  // thread-local inclusive scan
   }
-  const int lane = tid & 31, warp = tid >> 5;
-  int x = run;
-#pragma unroll
-  for (int off = 1; off < 32; off <<= 1) {
-    const int y = __shfl_up_sync(0xffffffffu, x, off);
-    if (lane >= off) x += y;
-  }
-  if (lane == 31) warpTotals[warp] = x;
+  const int lane = dev::laneId(), warp = dev::warpId();
+  const int x = dev::warpInclusiveScan(run);
+  if (lane == GPUX_WARP_SIZE - 1) warpTotals[warp] = x;
   __syncthreads();
   if (warp == 0) {
-    const int nw = blockDim.x >> 5;
+    const int nw = dev::warpsPerBlock();
     int t = lane < nw ? warpTotals[lane] : 0;
-#pragma unroll
-    for (int off = 1; off < 32; off <<= 1) {
-      const int y = __shfl_up_sync(0xffffffffu, t, off);
-      if (lane >= off) t += y;
-    }
+    t = dev::warpInclusiveScan(t);
     if (lane < nw) warpTotals[lane] = t;
   }
   __syncthreads();
@@ -89,6 +80,12 @@ class ScanWorkload final : public kern::WorkloadBase {
   std::string sizeMeaning() const override { return "number of elements"; }
   size_t defaultSize() const override { return size_t{1} << 25; }
   size_t maxSize() const override { return size_t{1} << 28; }  // max total 3*2^28 fits in int32
+  std::string category() const override { return "primitives"; }
+  std::string technique(const std::string& v) const override {
+    if (v == "hillis") return "Hillis-Steele shared-memory scan";
+    if (v == "warp") return "register + warp-shuffle work-efficient scan";
+    return "";
+  }
   size_t deviceBytesRequired(size_t n) const override {
     size_t bytes = 2 * n * sizeof(int);
     for (size_t s = n; s > 1;) { s = kern::ceilDiv(s, kMinTile); bytes += s * sizeof(int); }
@@ -109,7 +106,7 @@ class ScanWorkload final : public kern::WorkloadBase {
       if (s <= 1) break;
     }
     uploadInputs(nullptr);
-    GPUX_CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    GPUX_CUDA_CHECK(gpuStreamSynchronize(nullptr));
   }
   void release() override {
     dIn_.reset(); dOut_.reset(); levels_.clear();
@@ -150,19 +147,19 @@ class ScanWorkload final : public kern::WorkloadBase {
     return t;
   }
 
-  void run(const LaunchConfig& c, cudaStream_t s) override {
+  void run(const LaunchConfig& c, gpuStream_t s) override {
     check(c);
     scanLevel(c, dIn_.get(), dOut_.get(), size_, 0, s);
     last_ = c;
     ran_ = true;
   }
-  void poisonOutputs(cudaStream_t s) override { dOut_.fillBytes(0xFF, s); }
+  void poisonOutputs(gpuStream_t s) override { dOut_.fillBytes(0xFF, s); }
 
   Validation validate() override {
     requireRun();
     hOut_.resize(size_);
     dOut_.download(hOut_.data(), size_, nullptr);
-    GPUX_CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    GPUX_CUDA_CHECK(gpuStreamSynchronize(nullptr));
     kern::ErrorTracker tr;
     long long acc = 0;
     for (size_t i = 0; i < size_; ++i) {
@@ -172,8 +169,8 @@ class ScanWorkload final : public kern::WorkloadBase {
     return tr.finish();
   }
 
-  void uploadInputs(cudaStream_t s) override { dIn_.upload(hIn_.data(), size_, s); }
-  void downloadOutputs(cudaStream_t s) override {
+  void uploadInputs(gpuStream_t s) override { dIn_.upload(hIn_.data(), size_, s); }
+  void downloadOutputs(gpuStream_t s) override {
     hOut_.resize(size_);
     dOut_.download(hOut_.data(), size_, s);
   }
@@ -190,7 +187,7 @@ class ScanWorkload final : public kern::WorkloadBase {
     if (c.variant != "hillis" && c.variant != "warp") unknownVariant(c);
   }
 
-  void scanLevel(const LaunchConfig& c, const int* in, int* out, size_t n, size_t level, cudaStream_t s) {
+  void scanLevel(const LaunchConfig& c, const int* in, int* out, size_t n, size_t level, gpuStream_t s) {
     const size_t tile = static_cast<size_t>(c.block) * c.param;
     const size_t blocks = kern::ceilDiv(n, tile);
     if (level >= levels_.size() || blocks > levels_[level].size()) throw Error("scan: scratch level overflow");

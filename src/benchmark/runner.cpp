@@ -10,7 +10,7 @@
 namespace gpux {
 
 std::vector<double> timeRuns(Workload& w, const LaunchConfig& cfg, int warmup, double warmupMinMs,
-                             int iterations, cudaStream_t s) {
+                             int iterations, gpuStream_t s) {
   Event a, b;
   int done = 0;
   double elapsed = 0.0;
@@ -36,15 +36,15 @@ std::vector<double> timeRuns(Workload& w, const LaunchConfig& cfg, int warmup, d
   return t;
 }
 
-Validation runAndValidate(Workload& w, const LaunchConfig& cfg, cudaStream_t s) {
+Validation runAndValidate(Workload& w, const LaunchConfig& cfg, gpuStream_t s) {
   w.poisonOutputs(s);
   w.run(cfg, s);
-  GPUX_CUDA_CHECK(cudaStreamSynchronize(s));
+  GPUX_CUDA_CHECK(gpuStreamSynchronize(s));
   return w.validate();
 }
 
 EnergyResult measureEnergy(Workload& w, const DeviceInfo& dev, const LaunchConfig& cfg, double minSeconds,
-                           cudaStream_t s) {
+                           gpuStream_t s) {
   EnergyResult r;
   auto& nvml = Nvml::instance();
   if (!nvml.available()) { r.source = "unavailable (" + nvml.error() + ")"; return r; }
@@ -58,7 +58,7 @@ EnergyResult measureEnergy(Workload& w, const DeviceInfo& dev, const LaunchConfi
   sampler.start();
   const auto t0 = std::chrono::steady_clock::now();
   for (long long i = 0; i < runs; ++i) w.run(cfg, s);
-  GPUX_CUDA_CHECK(cudaStreamSynchronize(s));
+  GPUX_CUDA_CHECK(gpuStreamSynchronize(s));
   const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   sampler.stop();
   const auto e1 = nvml.energyMilliJoules(dev);
@@ -82,7 +82,7 @@ EnergyResult measureEnergy(Workload& w, const DeviceInfo& dev, const LaunchConfi
 }
 
 BenchResult benchmarkConfig(Workload& w, const DeviceInfo& dev, const LaunchConfig& cfg, const BenchOptions& opt,
-                            cudaStream_t s) {
+                            gpuStream_t s) {
   BenchResult r;
   r.config = cfg;
   if (opt.validate) {
@@ -99,13 +99,13 @@ BenchResult benchmarkConfig(Workload& w, const DeviceInfo& dev, const LaunchConf
   return r;
 }
 
-std::vector<double> timeEndToEnd(Workload& w, const LaunchConfig& cfg, int iterations, cudaStream_t s) {
+std::vector<double> timeEndToEnd(Workload& w, const LaunchConfig& cfg, int iterations, gpuStream_t s) {
   auto once = [&] {
     const auto t0 = std::chrono::steady_clock::now();
     w.uploadInputs(s);
     w.run(cfg, s);
     w.downloadOutputs(s);
-    GPUX_CUDA_CHECK(cudaStreamSynchronize(s));
+    GPUX_CUDA_CHECK(gpuStreamSynchronize(s));
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   };
   once();  // warm-up

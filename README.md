@@ -1,6 +1,15 @@
-# GPUX — Adaptive GPU Performance Extension Framework
+# GPUX 2.0 — Adaptive GPU Computing Framework
 
-GPUX is a command-line CUDA framework that makes **supported GPU workloads** run faster on NVIDIA GPUs by choosing, per GPU and per problem size, the fastest *correct* kernel implementation. It also benchmarks with proper statistics, monitors GPU telemetry, and records reproducible experiments.
+GPUX is a low-level GPU computing and performance-optimization framework for NVIDIA and AMD GPUs. It ships its own parallel algorithms and makes them run faster by choosing, per GPU and per problem size, the fastest *correct* kernel configuration with GARA-X, a cost-function optimizer that uses hardware measurements and analytical models (no machine learning). It also benchmarks with proper statistics, profiles bottlenecks, monitors GPU telemetry and records reproducible experiments.
+
+The same source builds for **CUDA** (NVIDIA) and **HIP** (AMD ROCm). See [docs/BACKENDS.md](docs/BACKENDS.md).
+
+| Vendor | GPU series | Backend | Status |
+|---|---|---|---|
+| NVIDIA | GeForce GTX / RTX, Quadro / RTX PRO, Tesla, A100, H100, B200 | CUDA | built and tested (RTX 4050, CUDA 13.3) |
+| AMD | Radeon RX, Radeon PRO, Instinct MI series | HIP / ROCm | **compiles, not yet validated on AMD hardware** |
+
+Actual compatibility depends on the GPU architecture, operating system and driver or ROCm version.
 
 ```
 $ gpux compare --kernel matmul --size 2048
@@ -38,11 +47,10 @@ Applications get the speedup only for operations they run *through* GPUX (CLI or
 
 ## Requirements
 
-* NVIDIA GPU with compute capability ≥ 5.0 (Maxwell or newer with CUDA 12; ≥ 7.5 with CUDA 13). Kepler needs a CUDA 11.x build (see *Legacy GPUs*).
-* NVIDIA driver new enough for your CUDA Toolkit (`nvidia-smi` must work).
-* CUDA Toolkit 11.8 or newer (12.x / 13.x recommended).
-* CMake ≥ 3.20 and a C++17 host compiler: Visual Studio 2022 (Windows) or GCC ≥ 9 / Clang ≥ 10 (Linux).
-* No other dependencies: argument parsing, JSON, terminal UI, tests and NVML loading are built in. NVML ships with the driver and is loaded at runtime; without it, telemetry shows `N/A`.
+* **NVIDIA:** a GPU with compute capability ≥ 5.0 (Maxwell or newer with CUDA 12; ≥ 7.5 with CUDA 13; Kepler needs a CUDA 11.x build, see *Legacy GPUs*), a driver new enough for your toolkit (`nvidia-smi` must work), and CUDA Toolkit 11.8 or newer (12.x / 13.x recommended; C++20 device code needs CUDA 12).
+* **AMD:** ROCm 6 or newer with the HIP compiler. See [docs/BACKENDS.md](docs/BACKENDS.md).
+* CMake ≥ 3.20 (3.21 for HIP) and a C++20 host compiler: Visual Studio 2022 (Windows) or GCC ≥ 10 / Clang ≥ 12 (Linux).
+* No other dependencies: argument parsing, JSON, terminal UI, tests and NVML loading are built in. OpenMP is used for the CPU reference checks when the compiler has it. NVML ships with the driver and is loaded at run time; without it, telemetry shows `N/A`.
 
 ## Install on Windows (e.g. laptop with RTX 4050)
 
@@ -84,10 +92,13 @@ WSL2 works with the Windows NVIDIA driver (`nvidia-smi` must work inside WSL). S
 
 ```bash
 gpux doctor                                   # verify driver, binary, telemetry
-gpux info                                     # hardware, software, live telemetry
-gpux research validate                        # correctness of every config on edge-case sizes
-gpux optimize --all                           # tune every kernel at default sizes, cache decisions
+gpux device info --id 0                       # hardware, software, live telemetry
+gpux list                                     # every kernel, grouped by category
+gpux validate --all                           # correctness of every config on edge-case sizes
+gpux optimize --all --backend cuda            # GARA-X: tune every kernel at default sizes, cache decisions
 gpux compare --all                            # independent before/after measurement
+gpux compare --all --baseline vendor-library  # GPUX vs cuBLAS / CUB / cuFFT / Thrust
+gpux profile --kernel reduction               # roofline, occupancy and transfer analysis
 gpux benchmark --kernel reduction --sweep     # every configuration with speedup column
 gpux heatmap --type speedup --kernel reduction
 gpux memory --stream --size 12GB --compare    # 12 GB dataset on a 6 GB GPU, sync vs pipelined
@@ -101,17 +112,35 @@ Run `gpux help` for all commands and `gpux help <command>` for options. [docs/CL
 
 | Area | Commands |
 |---|---|
-| System | `info` (`scan`), `devices`, `doctor`, `status` (`utilization`, `power`), `list`, `version` |
-| Monitoring | `monitor` (live bars + sparklines), `thermal` (state + sustained-load test), `dashboard` |
-| Performance | `benchmark`, `autotune`, `optimize`, `compare` |
+| System | `info` (`scan`), `device info --id N`, `devices`, `doctor`, `status` (`utilization`, `power`), `list`, `version` |
+| Monitoring | `monitor --live` (live bars + sparklines), `thermal` (state + sustained-load test), `dashboard` |
+| Performance | `benchmark`, `autotune --strategy gara-x`, `optimize --backend cuda\|hip`, `compare --baseline naive\|vendor-library`, `profile`, `validate` |
 | Memory | `memory --analyze / --benchmark / --pool / --stream / --file` |
 | History | `heatmap --type activity / utilization / temperature / speedup / occupancy`, `history`, `report --format csv / json / markdown / latex` |
 | Research | `research run / ablation / validate / env` |
 | Config | `config`, `cache --list / --clear`, `reset` (GPUX files only) |
 
-Global options: `--device N`, `--no-color`, `--ascii`, `--quiet`. Output formats: `--format table|json|csv` (and `markdown` for `compare`). Progress goes to stderr, so stdout stays machine-readable. Exit codes: `0` ok, `1` failure, `2` usage error, `3` CUDA error.
+Global options: `--device N`, `--no-color`, `--ascii`, `--quiet`. Output formats: `--format table|json|csv` (and `markdown` for `compare`). Progress goes to stderr, so stdout stays machine-readable. Exit codes: `0` ok, `1` failure, `2` usage error, `3` GPU runtime error.
 
-## How the optimizer works (GARA)
+## How the optimizer works (GARA-X)
+
+GARA-X (GPU Adaptive Resource Allocation, Cross-Architecture) is the default strategy. It minimises a normalised cost
+
+```
+C = α·T + β·E + γ·M + δ·O
+```
+
+where T is kernel time, E energy per run, M the device-memory footprint and O the optimization overhead. Each term is divided by the baseline configuration's value, so the different units do not distort the result (O is divided by the baseline's total run time over `--runs` executions). With the default weights (1, 0, 0, 1), C is the time to tune and then run N times, relative to running the untuned baseline N times. GARA-X:
+
+1. **Prunes** configurations the GPU cannot run, using the compiled kernel's real registers, shared memory and occupancy, plus an optional `--mem-limit`. The checks use the runtime-reported warp or wavefront width, so they work on NVIDIA and AMD alike.
+2. **Measures the baseline**, then evaluates candidates in order of predicted cost. Each one is validated against the CPU reference before it is timed. The model is recalibrated against every measurement.
+3. **Stops** when even a perfect, roofline-bound kernel could no longer save more than one more measurement costs, amortised over N runs. It also stops after 4 evaluations in a row without improvement.
+4. **Confirms** the best few by successive halving, measures energy for the finalists when β > 0, re-measures the winner against the baseline independently, and keeps the baseline unless the winner is measurably cheaper.
+5. **Caches** the decision per GPU, kernel, size bucket, objective and driver. `optimize` re-verifies a cached decision before reusing it.
+
+`autotune` prints the cost table (T, E, M and O for the baseline and the selection), the total C, and why the search stopped. Set the weights with `--mode` presets or `--weights a,b,g,d`, and the amortisation with `--runs N`. Full description: [docs/ALGORITHM.md](docs/ALGORITHM.md).
+
+### GARA (the GPUX 1.x strategy, `--strategy adaptive`)
 
 For each workload, problem size and GPU:
 
@@ -124,7 +153,7 @@ For each workload, problem size and GPU:
 7. **Re-measure** the winner and the baseline independently (interleaved rounds) and keep the baseline unless the winner is > 2% faster.
 8. **Cache** the decision per GPU UUID, kernel, size bucket, objective and driver. `optimize` re-verifies the cached choice (still correct? still faster?) and retunes automatically if it is not.
 
-`gpux research run` compares GARA with exhaustive, random (same budget) and fixed strategies. `gpux research ablation` removes the cost model or the halving to measure their contribution. Details and formulas: [docs/ALGORITHM.md](docs/ALGORITHM.md).
+`gpux research run` compares GARA-X and GARA with exhaustive, random (same budget) and fixed strategies. `gpux research ablation` removes the cost model or the halving to measure their contribution. Details and formulas: [docs/ALGORITHM.md](docs/ALGORITHM.md).
 
 ## Measurement methodology
 

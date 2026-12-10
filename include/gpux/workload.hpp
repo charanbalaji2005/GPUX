@@ -2,7 +2,7 @@
 // A Workload is one GPU operation (e.g. matmul) with several kernel variants
 // and a parameter space. The optimizer only talks to this interface, so new
 // operations (including user kernels via the SDK) plug in by implementing it.
-#include <cuda_runtime.h>
+#include "gpux/gpu_runtime.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -39,7 +39,7 @@ struct Validation {
 
 /// Resources of the primary kernel of a configuration (for occupancy modelling).
 struct ResourceInfo {
-  const void* kernel = nullptr;  ///< device function used for cudaFuncGetAttributes / occupancy
+  const void* kernel = nullptr;  ///< device function used for gpuFuncGetAttributes / occupancy
   int threadsPerBlock = 0;
   size_t dynamicSmemBytes = 0;
   size_t gridBlocks = 0;         ///< blocks launched by the primary kernel
@@ -59,11 +59,26 @@ class Workload {
   virtual std::string name() const = 0;
   virtual std::string description() const = 0;
   virtual std::string sizeMeaning() const = 0;  ///< e.g. "matrix dimension N"
+  /// Group shown by 'gpux list': linear-algebra, primitives, sorting, memory, image,
+  /// stencil, physics, sparse, solver, graph, spectral, numerical.
+  virtual std::string category() const { return "general"; }
+  /// One-line description of a variant's optimisation technique (compare / benchmark output).
+  virtual std::string technique(const std::string& /*variant*/) const { return ""; }
   virtual size_t defaultSize() const = 0;
   virtual size_t minSize() const { return 1; }
   virtual size_t maxSize() const = 0;
+  /// Sizes for the correctness suite: edge cases that are not multiples of any tile or block.
+  virtual std::vector<size_t> testSizes() const;
+  /// Small size for quick functional tests (well under a millisecond per run).
+  virtual size_t quickSize() const;
+  /// Moderate size for timing tests (roughly a millisecond per run).
+  virtual size_t testSize() const;
   /// Device memory needed by setup(size) (inputs, outputs and scratch).
   virtual size_t deviceBytesRequired(size_t size) const = 0;
+  /// Device memory used by one configuration at the current size: the buffers
+  /// from setup() plus any per-configuration workspace. GARA-X uses it as the
+  /// memory term M of its cost function. Default: no per-configuration workspace.
+  virtual size_t footprintBytes(const LaunchConfig& /*cfg*/) const { return deviceBytesRequired(size_); }
 
   /// Allocate, generate deterministic inputs from `seed`, upload them.
   virtual void setup(size_t size, uint64_t seed, const DeviceInfo& dev) = 0;
@@ -81,14 +96,14 @@ class Workload {
   virtual Traffic modeledTraffic(const LaunchConfig& cfg) const = 0;
 
   /// Enqueue one complete execution on `stream` (asynchronous).
-  virtual void run(const LaunchConfig& cfg, cudaStream_t stream) = 0;
+  virtual void run(const LaunchConfig& cfg, gpuStream_t stream) = 0;
   /// Overwrite outputs with a NaN/garbage pattern so stale results cannot pass validation.
-  virtual void poisonOutputs(cudaStream_t stream) = 0;
+  virtual void poisonOutputs(gpuStream_t stream) = 0;
   /// Download outputs (synchronous) and compare with an independent CPU reference.
   virtual Validation validate() = 0;
   /// Host->device input copy and device->host output copy (for end-to-end timing).
-  virtual void uploadInputs(cudaStream_t stream) = 0;
-  virtual void downloadOutputs(cudaStream_t stream) = 0;
+  virtual void uploadInputs(gpuStream_t stream) = 0;
+  virtual void downloadOutputs(gpuStream_t stream) = 0;
 
   /// Raw device pointers for interop (e.g. timing a library reference on identical inputs).
   virtual const void* deviceInput(int /*index*/) const { return nullptr; }

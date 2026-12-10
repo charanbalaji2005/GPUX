@@ -13,11 +13,11 @@ __global__ void probeAdd(const float* a, const float* b, float* c, int n) {
 }  // namespace
 
 bool probeKernelImage(std::string& err) {
-  cudaFuncAttributes a{};
-  const cudaError_t e = cudaFuncGetAttributes(&a, probeAdd);
-  if (e != cudaSuccess) {
-    (void)cudaGetLastError();
-    err = cudaGetErrorString(e);
+  gpuFuncAttributes a{};
+  const gpuError_t e = gpuFuncGetAttributes(&a, probeAdd);
+  if (e != gpuSuccess) {
+    (void)gpuGetLastError();
+    err = gpuGetErrorString(e);
     return false;
   }
   return true;
@@ -34,7 +34,7 @@ bool smokeTest(std::string& err) {
     probeAdd<<<(n + 255) / 256, 256>>>(da.get(), db.get(), dc.get(), n);
     GPUX_CHECK_LAUNCH();
     dc.download(c.data(), n);
-    GPUX_CUDA_CHECK(cudaDeviceSynchronize());
+    GPUX_CUDA_CHECK(gpuDeviceSynchronize());
     for (int i = 0; i < n; ++i)
       if (c[i] != static_cast<float>(3 * i)) { err = "wrong result at index " + std::to_string(i); return false; }
     return true;

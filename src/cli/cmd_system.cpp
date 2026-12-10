@@ -44,12 +44,14 @@ int cmdInfo(Context& ctx) {
   std::cout << term::banner("") << term::heading(d.name + "  " + term::accent(term::dot()) + " device " + std::to_string(d.index));
   Table hw;
   hw.headers({"Hardware", "Value"});
-  hw.row({"Architecture", d.architecture});
+  hw.row({"Vendor / backend", d.vendor + " / " + d.backend});
+  hw.row({"Architecture", d.architecture + term::dim("  (target " + d.target + ")")});
   hw.row({"Compute capability", std::to_string(d.ccMajor) + "." + std::to_string(d.ccMinor)});
+  hw.row({d.vendor == "AMD" ? "Wavefront size" : "Warp size", std::to_string(d.warpSize)});
   hw.row({"UUID", d.uuid});
   hw.row({"PCI bus id", d.pciBusId.empty() ? na() : d.pciBusId});
-  hw.row({"Streaming multiprocessors", std::to_string(d.smCount)});
-  hw.row({"FP32 CUDA cores", d.coresPerSM ? std::to_string(d.smCount * d.coresPerSM) + term::dim("  (derived: " + std::to_string(d.coresPerSM) + "/SM)") : na()});
+  hw.row({d.vendor == "AMD" ? "Compute units" : "Streaming multiprocessors", std::to_string(d.smCount)});
+  hw.row({d.vendor == "AMD" ? "FP32 lanes" : "FP32 CUDA cores", d.coresPerSM ? std::to_string(d.smCount * d.coresPerSM) + term::dim("  (derived: " + std::to_string(d.coresPerSM) + "/SM)") : na()});
   hw.row({"Tensor Cores", d.tensorCoresByArch ? "architecture supports them" + term::dim(" (some SKUs, e.g. GTX 16xx, omit them)") : "no"});
   hw.row({"VRAM (total / free)", fmtBytes(static_cast<double>(totalB)) + " / " + fmtBytes(static_cast<double>(freeB))});
   hw.row({"Memory bus", d.memBusWidthBits ? std::to_string(d.memBusWidthBits) + "-bit" : na()});
@@ -75,11 +77,11 @@ int cmdInfo(Context& ctx) {
 
   Table sw;
   sw.headers({"Software", "Value"});
-  sw.row({"NVIDIA driver", nvml.available() ? nvml.driverVersion() : na()});
-  sw.row({"CUDA driver API", RuntimeVersions::format(rv.driverApi)});
-  sw.row({"CUDA runtime (linked)", RuntimeVersions::format(rv.runtime)});
+  sw.row({d.vendor + " driver", nvml.available() ? nvml.driverVersion() : na()});
+  sw.row({std::string(backendName()) + " driver API", RuntimeVersions::format(rv.driverApi)});
+  sw.row({std::string(backendName()) + " runtime (linked)", RuntimeVersions::format(rv.runtime)});
   sw.row({"GPUX", std::string(kVersion) + term::dim("  (" + std::string(kGitRevision) + ", " + kBuildType + ")")});
-  sw.row({"Compiled CUDA architectures", kCudaArchitectures});
+  sw.row({"Compiled GPU architectures", kCudaArchitectures});
   std::string err;
   sw.row({"Binary runs on this GPU", probeKernelImage(err) ? term::green("yes") : term::red("no - " + err)});
   std::cout << sw.render();
@@ -114,6 +116,15 @@ int cmdDevices(Context& ctx) {
   }
   std::cout << t.render();
   return 0;
+}
+
+// `gpux device info --id N` / `gpux device list`
+int cmdDevice(Context& ctx) {
+  const std::string sub = ctx.args.positional.empty() ? "info" : toLower(ctx.args.positional[0]);
+  if (ctx.args.has("id")) ctx.device = static_cast<int>(ctx.args.getInt("id", 0, 0, 63));
+  if (sub == "info") return cmdInfo(ctx);
+  if (sub == "list") return cmdDevices(ctx);
+  throw UsageError("usage: gpux device <info|list> [--id N]");
 }
 
 int cmdDoctor(Context& ctx) {
@@ -365,7 +376,11 @@ void registerSystemCommands() {
   const OptionSpec fmt{"format", true, "FMT", "table or json"};
   r.push_back({"info", "Detailed hardware, software and live telemetry for one GPU", "gpux info [--device N] [--format json]",
                {fmt}, {"gpux info", "gpux info --device 1 --format json"}, {"scan"}, cmdInfo});
-  r.push_back({"devices", "List all CUDA devices", "gpux devices [--format json]", {fmt}, {"gpux devices"}, {}, cmdDevices});
+  r.push_back({"device", "Device queries: 'device info --id N' (same as info) or 'device list'",
+               "gpux device <info|list> [--id N] [--format json]",
+               {{"id", true, "N", "device index (same as --device)"}, fmt},
+               {"gpux device info --id 0", "gpux device list"}, {}, cmdDevice});
+  r.push_back({"devices", "List all GPUs visible to this backend", "gpux devices [--format json]", {fmt}, {"gpux devices"}, {}, cmdDevices});
   r.push_back({"doctor", "Diagnose driver, runtime, binary compatibility and telemetry support", "gpux doctor", {},
                {"gpux doctor"}, {}, cmdDoctor});
   r.push_back({"status", "One-line live telemetry snapshot per GPU", "gpux status [--device N] [--format json]", {fmt},

@@ -13,7 +13,7 @@ namespace cli {
 
 namespace {
 
-/// Largest single cudaMalloc that currently succeeds (binary search, freed immediately).
+/// Largest single gpuMalloc that currently succeeds (binary search, freed immediately).
 size_t largestAllocation(size_t upper) {
   size_t lo = 0, hi = upper;
   const size_t granule = size_t{16} << 20;
@@ -21,8 +21,8 @@ size_t largestAllocation(size_t upper) {
     const size_t mid = lo + (hi - lo) / 2 / granule * granule;
     if (mid == lo) break;
     void* p = nullptr;
-    if (cudaMalloc(&p, mid) == cudaSuccess) { cudaFree(p); lo = mid; }
-    else { (void)cudaGetLastError(); hi = mid; }
+    if (gpuMalloc(&p, mid) == gpuSuccess) { gpuFree(p); lo = mid; }
+    else { (void)gpuGetLastError(); hi = mid; }
   }
   return lo;
 }
@@ -157,7 +157,7 @@ void registerMemoryCommands() {
       {"memory", "VRAM analysis, allocator and transfer benchmarks, out-of-core streaming",
        "gpux memory [--analyze] [--pool] [--benchmark] [--stream --size 12GB | --file PATH]",
        {{"analyze", false, "", "VRAM / host memory analysis (default)"},
-        {"pool", false, "", "allocator benchmark: cudaMalloc vs GPUX pool vs cudaMallocAsync"},
+        {"pool", false, "", "allocator benchmark: " GPUX_API_PREFIX "Malloc vs GPUX pool vs " GPUX_API_PREFIX "MallocAsync"},
         {"benchmark", false, "", "host<->device and device<->device bandwidth"},
         {"stream", false, "", "out-of-core processing of a dataset larger than VRAM"},
         {"file", true, "PATH", "stream this file instead of synthetic data"},

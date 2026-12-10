@@ -1,5 +1,5 @@
 #pragma once
-#include <cuda_runtime.h>
+#include "gpux/gpu_runtime.hpp"
 
 #include <stdexcept>
 #include <string>
@@ -18,29 +18,35 @@ class UsageError : public Error {
   using Error::Error;
 };
 
-/// A CUDA runtime call failed.
-class CudaError : public Error {
+/// A GPU runtime call (CUDA or HIP) failed.
+class GpuError : public Error {
  public:
-  CudaError(cudaError_t code, const std::string& msg) : Error(msg), code_(code) {}
-  cudaError_t code() const noexcept { return code_; }
-  /// True for errors that leave the CUDA context unusable (e.g. illegal address).
+  GpuError(gpuError_t code, const std::string& msg) : Error(msg), code_(code) {}
+  gpuError_t code() const noexcept { return code_; }
+  /// True for errors that leave the GPU context unusable (e.g. illegal address).
   bool sticky() const noexcept;
 
  private:
-  cudaError_t code_;
+  gpuError_t code_;
 };
 
-[[noreturn]] void throwCuda(cudaError_t err, const char* expr, const char* file, int line);
+/// Name kept for SDK code written against GPUX 1.x.
+using CudaError = GpuError;
+
+[[noreturn]] void throwCuda(gpuError_t err, const char* expr, const char* file, int line);
 
 }  // namespace gpux
 
-/// Check a CUDA runtime call and throw gpux::CudaError on failure.
-#define GPUX_CUDA_CHECK(expr)                                              \
+/// Check a GPU runtime call and throw gpux::GpuError on failure.
+#define GPUX_GPU_CHECK(expr)                                               \
   do {                                                                     \
-    const cudaError_t gpux_err_ = (expr);                                  \
-    if (gpux_err_ != cudaSuccess)                                          \
+    const gpuError_t gpux_err_ = (expr);                                   \
+    if (gpux_err_ != gpuSuccess)                                           \
       ::gpux::throwCuda(gpux_err_, #expr, __FILE__, __LINE__);             \
   } while (0)
 
+/// Name kept for SDK code written against GPUX 1.x.
+#define GPUX_CUDA_CHECK(expr) GPUX_GPU_CHECK(expr)
+
 /// Check for kernel launch errors (invalid configuration, missing image, ...).
-#define GPUX_CHECK_LAUNCH() GPUX_CUDA_CHECK(cudaGetLastError())
+#define GPUX_CHECK_LAUNCH() GPUX_GPU_CHECK(gpuGetLastError())

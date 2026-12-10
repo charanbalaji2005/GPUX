@@ -1,6 +1,6 @@
 #pragma once
 // RAII wrappers for CUDA resources and a caching device-memory pool.
-#include <cuda_runtime.h>
+#include "gpux/gpu_runtime.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -22,7 +22,7 @@ inline size_t checkedBytes(size_t count, size_t elemSize) {
 }
 }  // namespace detail
 
-/// Owning device allocation (cudaMalloc / cudaFree).
+/// Owning device allocation (gpuMalloc / gpuFree).
 template <class T>
 class DeviceBuffer {
  public:
@@ -45,25 +45,25 @@ class DeviceBuffer {
     reset();
     if (count == 0) return;
     void* p = nullptr;
-    GPUX_CUDA_CHECK(cudaMalloc(&p, detail::checkedBytes(count, sizeof(T))));
+    GPUX_CUDA_CHECK(gpuMalloc(&p, detail::checkedBytes(count, sizeof(T))));
     ptr_ = static_cast<T*>(p);
     count_ = count;
   }
   void reset() noexcept {
-    if (ptr_) cudaFree(ptr_);  // errors ignored: destructors must not throw
+    if (ptr_) gpuFree(ptr_);  // errors ignored: destructors must not throw
     ptr_ = nullptr;
     count_ = 0;
   }
-  void upload(const T* host, size_t count, cudaStream_t s = nullptr) {
+  void upload(const T* host, size_t count, gpuStream_t s = nullptr) {
     if (count > count_) throw Error("DeviceBuffer::upload out of bounds");
-    GPUX_CUDA_CHECK(cudaMemcpyAsync(ptr_, host, count * sizeof(T), cudaMemcpyHostToDevice, s));
+    GPUX_CUDA_CHECK(gpuMemcpyAsync(ptr_, host, count * sizeof(T), gpuMemcpyHostToDevice, s));
   }
-  void download(T* host, size_t count, cudaStream_t s = nullptr) const {
+  void download(T* host, size_t count, gpuStream_t s = nullptr) const {
     if (count > count_) throw Error("DeviceBuffer::download out of bounds");
-    GPUX_CUDA_CHECK(cudaMemcpyAsync(host, ptr_, count * sizeof(T), cudaMemcpyDeviceToHost, s));
+    GPUX_CUDA_CHECK(gpuMemcpyAsync(host, ptr_, count * sizeof(T), gpuMemcpyDeviceToHost, s));
   }
-  void fillBytes(int byteValue, cudaStream_t s = nullptr) {
-    if (ptr_) GPUX_CUDA_CHECK(cudaMemsetAsync(ptr_, byteValue, bytes(), s));
+  void fillBytes(int byteValue, gpuStream_t s = nullptr) {
+    if (ptr_) GPUX_CUDA_CHECK(gpuMemsetAsync(ptr_, byteValue, bytes(), s));
   }
 
   T* get() const noexcept { return ptr_; }
@@ -76,7 +76,7 @@ class DeviceBuffer {
   size_t count_ = 0;
 };
 
-/// Owning page-locked host allocation (cudaMallocHost / cudaFreeHost).
+/// Owning page-locked host allocation (gpuMallocHost / gpuFreeHost).
 template <class T>
 class PinnedBuffer {
  public:
@@ -98,12 +98,12 @@ class PinnedBuffer {
     reset();
     if (count == 0) return;
     void* p = nullptr;
-    GPUX_CUDA_CHECK(cudaMallocHost(&p, detail::checkedBytes(count, sizeof(T))));
+    GPUX_CUDA_CHECK(gpuMallocHost(&p, detail::checkedBytes(count, sizeof(T))));
     ptr_ = static_cast<T*>(p);
     count_ = count;
   }
   void reset() noexcept {
-    if (ptr_) cudaFreeHost(ptr_);
+    if (ptr_) gpuFreeHost(ptr_);
     ptr_ = nullptr;
     count_ = 0;
   }
@@ -120,60 +120,60 @@ class PinnedBuffer {
 /// Owning CUDA stream (non-blocking with respect to the legacy default stream).
 class Stream {
  public:
-  Stream() { GPUX_CUDA_CHECK(cudaStreamCreateWithFlags(&s_, cudaStreamNonBlocking)); }
-  ~Stream() { if (s_) cudaStreamDestroy(s_); }
+  Stream() { GPUX_CUDA_CHECK(gpuStreamCreateWithFlags(&s_, gpuStreamNonBlocking)); }
+  ~Stream() { if (s_) gpuStreamDestroy(s_); }
   Stream(const Stream&) = delete;
   Stream& operator=(const Stream&) = delete;
   Stream(Stream&& o) noexcept : s_(o.s_) { o.s_ = nullptr; }
   Stream& operator=(Stream&& o) noexcept { std::swap(s_, o.s_); return *this; }
-  cudaStream_t get() const noexcept { return s_; }
-  operator cudaStream_t() const noexcept { return s_; }
-  void synchronize() const { GPUX_CUDA_CHECK(cudaStreamSynchronize(s_)); }
+  gpuStream_t get() const noexcept { return s_; }
+  operator gpuStream_t() const noexcept { return s_; }
+  void synchronize() const { GPUX_CUDA_CHECK(gpuStreamSynchronize(s_)); }
 
  private:
-  cudaStream_t s_ = nullptr;
+  gpuStream_t s_ = nullptr;
 };
 
 /// Owning CUDA event.
 class Event {
  public:
-  explicit Event(unsigned flags = cudaEventDefault) { GPUX_CUDA_CHECK(cudaEventCreateWithFlags(&e_, flags)); }
-  ~Event() { if (e_) cudaEventDestroy(e_); }
+  explicit Event(unsigned flags = gpuEventDefault) { GPUX_CUDA_CHECK(gpuEventCreateWithFlags(&e_, flags)); }
+  ~Event() { if (e_) gpuEventDestroy(e_); }
   Event(const Event&) = delete;
   Event& operator=(const Event&) = delete;
   Event(Event&& o) noexcept : e_(o.e_) { o.e_ = nullptr; }
   Event& operator=(Event&& o) noexcept { std::swap(e_, o.e_); return *this; }
-  cudaEvent_t get() const noexcept { return e_; }
-  operator cudaEvent_t() const noexcept { return e_; }
-  void record(cudaStream_t s) { GPUX_CUDA_CHECK(cudaEventRecord(e_, s)); }
-  void synchronize() const { GPUX_CUDA_CHECK(cudaEventSynchronize(e_)); }
+  gpuEvent_t get() const noexcept { return e_; }
+  operator gpuEvent_t() const noexcept { return e_; }
+  void record(gpuStream_t s) { GPUX_CUDA_CHECK(gpuEventRecord(e_, s)); }
+  void synchronize() const { GPUX_CUDA_CHECK(gpuEventSynchronize(e_)); }
   /// Milliseconds between `start` and this event (both must have completed).
   float elapsedSince(const Event& start) const {
     float ms = 0.0f;
-    GPUX_CUDA_CHECK(cudaEventElapsedTime(&ms, start.e_, e_));
+    GPUX_CUDA_CHECK(gpuEventElapsedTime(&ms, start.e_, e_));
     return ms;
   }
 
  private:
-  cudaEvent_t e_ = nullptr;
+  gpuEvent_t e_ = nullptr;
 };
 
 /// Thread-safe caching device allocator.
 ///
 /// Allocations are rounded up to a size class (powers of two up to 1 MiB,
 /// then 2 MiB granules) and recycled on release instead of returned to the
-/// driver, which removes cudaMalloc/cudaFree latency and implicit device
+/// driver, which removes gpuMalloc/gpuFree latency and implicit device
 /// synchronisation from hot loops. Memory is returned by trim() or destruction.
 class DevicePool {
  public:
   struct Stats {
     size_t allocations = 0;   ///< allocate() calls
     size_t cacheHits = 0;     ///< served from the free list
-    size_t driverAllocs = 0;  ///< cudaMalloc calls
+    size_t driverAllocs = 0;  ///< gpuMalloc calls
     size_t bytesInUse = 0;    ///< bytes handed out (size-class rounded)
     size_t bytesCached = 0;   ///< bytes held in free lists
     size_t peakBytes = 0;     ///< peak of inUse + cached
-    size_t oomRecoveries = 0; ///< cudaMalloc failures recovered by trimming
+    size_t oomRecoveries = 0; ///< gpuMalloc failures recovered by trimming
   };
 
   explicit DevicePool(size_t maxCachedBytes = std::numeric_limits<size_t>::max())

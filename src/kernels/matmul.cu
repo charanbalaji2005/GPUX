@@ -116,6 +116,16 @@ class MatmulWorkload final : public kern::WorkloadBase {
   std::string sizeMeaning() const override { return "matrix dimension N (N x N)"; }
   size_t defaultSize() const override { return 2048; }
   size_t maxSize() const override { return 16384; }
+  std::string category() const override { return "linear-algebra"; }
+  std::vector<size_t> testSizes() const override { return {1, 2, 7, 31, 33, 64, 100, 257}; }
+  size_t quickSize() const override { return 64; }
+  size_t testSize() const override { return 256; }
+  std::string technique(const std::string& v) const override {
+    if (v == "naive") return "direct global-memory dot products";
+    if (v == "tiled") return "shared-memory tiling";
+    if (v == "regtile") return "2-D register tiling + shared-memory staging";
+    return "";
+  }
   size_t deviceBytesRequired(size_t n) const override { return 3 * n * n * sizeof(float); }
 
   void setup(size_t size, uint64_t seed, const DeviceInfo& dev) override {
@@ -130,7 +140,7 @@ class MatmulWorkload final : public kern::WorkloadBase {
     dB_.allocate(e);
     dC_.allocate(e);
     uploadInputs(nullptr);
-    GPUX_CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    GPUX_CUDA_CHECK(gpuStreamSynchronize(nullptr));
   }
   void release() override {
     dA_.reset(); dB_.reset(); dC_.reset();
@@ -194,7 +204,7 @@ class MatmulWorkload final : public kern::WorkloadBase {
     return t;
   }
 
-  void run(const LaunchConfig& c, cudaStream_t s) override {
+  void run(const LaunchConfig& c, gpuStream_t s) override {
     const int n = static_cast<int>(size_);
     if (c.variant == "naive") {
       if (c.param != 8 && c.param != 16 && c.param != 32) unknownVariant(c);
@@ -222,14 +232,14 @@ class MatmulWorkload final : public kern::WorkloadBase {
     ran_ = true;
   }
 
-  void poisonOutputs(cudaStream_t s) override { dC_.fillBytes(0xFF, s); }  // 0xFFFFFFFF = NaN
+  void poisonOutputs(gpuStream_t s) override { dC_.fillBytes(0xFF, s); }  // 0xFFFFFFFF = NaN
 
   Validation validate() override {
     requireRun();
     const size_t n = size_;
     hC_.resize(n * n);
     dC_.download(hC_.data(), n * n, nullptr);
-    GPUX_CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    GPUX_CUDA_CHECK(gpuStreamSynchronize(nullptr));
     // Sampled check (full CPU GEMM is O(N^3)): corners plus deterministic random
     // entries, against a double-precision dot product. Tolerance is the standard
     // forward error bound for an N-term FP32 dot product: 2*N*u*sum|a_k*b_k|.
@@ -251,11 +261,11 @@ class MatmulWorkload final : public kern::WorkloadBase {
     return tr.finish();
   }
 
-  void uploadInputs(cudaStream_t s) override {
+  void uploadInputs(gpuStream_t s) override {
     dA_.upload(hA_.data(), hA_.size(), s);
     dB_.upload(hB_.data(), hB_.size(), s);
   }
-  void downloadOutputs(cudaStream_t s) override {
+  void downloadOutputs(gpuStream_t s) override {
     hC_.resize(size_ * size_);
     dC_.download(hC_.data(), hC_.size(), s);
   }

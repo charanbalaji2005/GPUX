@@ -29,16 +29,16 @@ void* DevicePool::allocate(size_t bytes) {
     st_.bytesCached -= cls;
     ++st_.cacheHits;
   } else {
-    cudaError_t e = cudaMalloc(&p, cls);
-    if (e == cudaErrorMemoryAllocation && !free_.empty()) {
-      (void)cudaGetLastError();
-      for (auto& kv : free_) cudaFree(kv.second);  // give cached blocks back, then retry once
+    gpuError_t e = gpuMalloc(&p, cls);
+    if (e == gpuErrorMemoryAllocation && !free_.empty()) {
+      (void)gpuGetLastError();
+      for (auto& kv : free_) gpuFree(kv.second);  // give cached blocks back, then retry once
       free_.clear();
       st_.bytesCached = 0;
       ++st_.oomRecoveries;
-      e = cudaMalloc(&p, cls);
+      e = gpuMalloc(&p, cls);
     }
-    if (e != cudaSuccess) throwCuda(e, "cudaMalloc (DevicePool)", __FILE__, __LINE__);
+    if (e != gpuSuccess) throwCuda(e, GPUX_API_PREFIX "Malloc (DevicePool)", __FILE__, __LINE__);
     ++st_.driverAllocs;
   }
   live_[p] = cls;
@@ -56,7 +56,7 @@ void DevicePool::release(void* ptr) {
   live_.erase(it);
   st_.bytesInUse -= cls;
   if (st_.bytesCached + cls > maxCached_) {
-    cudaFree(ptr);
+    gpuFree(ptr);
   } else {
     free_.emplace(cls, ptr);
     st_.bytesCached += cls;
@@ -65,7 +65,7 @@ void DevicePool::release(void* ptr) {
 
 void DevicePool::trim() {
   std::lock_guard<std::mutex> lk(mu_);
-  for (auto& kv : free_) cudaFree(kv.second);
+  for (auto& kv : free_) gpuFree(kv.second);
   free_.clear();
   st_.bytesCached = 0;
 }
@@ -76,8 +76,8 @@ DevicePool::Stats DevicePool::stats() const {
 }
 
 DevicePool::~DevicePool() {
-  for (auto& kv : free_) cudaFree(kv.second);
-  for (auto& kv : live_) cudaFree(kv.first);  // blocks never released by the owner
+  for (auto& kv : free_) gpuFree(kv.second);
+  for (auto& kv : live_) gpuFree(kv.first);  // blocks never released by the owner
 }
 
 }  // namespace gpux

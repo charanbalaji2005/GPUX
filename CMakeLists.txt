@@ -1,15 +1,22 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(GPUX
-  VERSION 0.5.0
-  DESCRIPTION "GPUX - Adaptive GPU Performance Extension Framework"
+  VERSION 2.0.0
+  DESCRIPTION "GPUX - Adaptive GPU Computing Framework (CUDA and HIP)"
   HOMEPAGE_URL "https://github.com/your-org/gpux"
   LANGUAGES CXX)
 
 # ---------------------------------------------------------------------------
 # Options
 # ---------------------------------------------------------------------------
-option(GPUX_WITH_CUBLAS        "Build cuBLAS/CUB reference comparisons"            ON)
+set(GPUX_BACKEND "CUDA" CACHE STRING "GPU backend: CUDA (NVIDIA) or HIP (AMD ROCm)")
+set_property(CACHE GPUX_BACKEND PROPERTY STRINGS CUDA HIP)
+string(TOUPPER "${GPUX_BACKEND}" GPUX_BACKEND)
+if(NOT GPUX_BACKEND MATCHES "^(CUDA|HIP)$")
+  message(FATAL_ERROR "GPUX_BACKEND must be CUDA or HIP (got '${GPUX_BACKEND}')")
+endif()
+option(GPUX_WITH_CUBLAS        "Build vendor library reference comparisons (cuBLAS/CUB/cuFFT or hipBLAS/hipCUB/hipFFT)" ON)
+option(GPUX_WITH_OPENMP        "Use OpenMP to parallelise CPU reference checks"      ON)
 option(GPUX_BUILD_TESTS        "Build unit and GPU correctness tests"              ON)
 option(GPUX_BUILD_EXAMPLES     "Build the SDK example"                             OFF)
 option(GPUX_STATIC_CUDART      "Link the CUDA runtime statically (portable binary)" ON)
@@ -20,24 +27,47 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-# CUDA architectures: respect user choice, otherwise pick a portable fat-binary
-# list that matches the installed toolkit (see cmake/GpuxCudaArch.cmake).
-if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-  set(GPUX_AUTO_CUDA_ARCH ON)
-endif()
-enable_language(CUDA)
-include(cmake/GpuxCudaArch.cmake)
-gpux_select_cuda_architectures()
-
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_CUDA_STANDARD 17)
-set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-find_package(CUDAToolkit REQUIRED)
+if(GPUX_BACKEND STREQUAL "HIP")
+  # AMD ROCm. Kernels are the same .cu files, compiled as HIP. Default targets cover
+  # CDNA 2/3 (Instinct MI200/MI300) and RDNA 2/3/4 (Radeon RX 6000/7000/9000, Radeon PRO).
+  cmake_minimum_required(VERSION 3.21)
+  if(NOT DEFINED CMAKE_HIP_ARCHITECTURES)
+    set(CMAKE_HIP_ARCHITECTURES "gfx90a;gfx942;gfx1030;gfx1100;gfx1101;gfx1102;gfx1200;gfx1201")
+  endif()
+  enable_language(HIP)
+  find_package(hip REQUIRED)
+  set(CMAKE_HIP_STANDARD 20)
+  set(CMAKE_HIP_STANDARD_REQUIRED ON)
+  set(GPUX_GPU_LANG HIP)
+else()
+  # NVIDIA. Respect a user-chosen architecture list, otherwise pick a portable
+  # fat-binary list for the installed toolkit (see cmake/GpuxCudaArch.cmake).
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(GPUX_AUTO_CUDA_ARCH ON)
+  endif()
+  enable_language(CUDA)
+  include(cmake/GpuxCudaArch.cmake)
+  gpux_select_cuda_architectures()
+  # C++20 device code needs CUDA 12; older toolkits build the kernels as C++17.
+  if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.0)
+    set(CMAKE_CUDA_STANDARD 20)
+  else()
+    set(CMAKE_CUDA_STANDARD 17)
+  endif()
+  set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+  find_package(CUDAToolkit REQUIRED)
+  set(GPUX_GPU_LANG CUDA)
+endif()
+
 find_package(Threads REQUIRED)
+if(GPUX_WITH_OPENMP)
+  find_package(OpenMP COMPONENTS CXX)
+endif()
 
 # ---------------------------------------------------------------------------
 # Version header (with git revision for reproducibility records)
@@ -75,6 +105,22 @@ set(GPUX_CORE_SOURCES
   src/kernels/saxpy.cu
   src/kernels/histogram.cu
   src/kernels/scan.cu
+  src/kernels/gemv.cu
+  src/kernels/radixsort.cu
+  src/kernels/bitonicsort.cu
+  src/kernels/gather_scatter.cu
+  src/kernels/conv2d.cu
+  src/kernels/sobel.cu
+  src/kernels/jacobi.cu
+  src/kernels/heat3d.cu
+  src/kernels/nbody.cu
+  src/kernels/spmv.cu
+  src/kernels/cg.cu
+  src/kernels/fft.cu
+  src/kernels/integrate.cu
+  src/kernels/bfs.cu
+  src/kernels/pagerank.cu
+  src/kernels/sssp.cu
   src/kernels/registry.cpp
   src/benchmark/runner.cpp
   src/optimizer/cost_model.cpp
@@ -86,6 +132,12 @@ set(GPUX_CORE_SOURCES
   src/reference/reference.cu
 )
 
+set(GPUX_GPU_SOURCES ${GPUX_CORE_SOURCES})
+list(FILTER GPUX_GPU_SOURCES INCLUDE REGEX "\\.cu$")
+if(GPUX_BACKEND STREQUAL "HIP")
+  set_source_files_properties(${GPUX_GPU_SOURCES} PROPERTIES LANGUAGE HIP)
+endif()
+
 add_library(gpux_core STATIC ${GPUX_CORE_SOURCES})
 add_library(gpux::core ALIAS gpux_core)
 target_include_directories(gpux_core
@@ -96,19 +148,63 @@ target_include_directories(gpux_core
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
-if(GPUX_STATIC_CUDART AND TARGET CUDA::cudart_static)
-  target_link_libraries(gpux_core PUBLIC CUDA::cudart_static)
+if(GPUX_BACKEND STREQUAL "HIP")
+  target_compile_definitions(gpux_core PUBLIC GPUX_BACKEND_HIP=1)
+  target_link_libraries(gpux_core PUBLIC hip::host)
+  if(GPUX_WITH_CUBLAS)
+    find_package(hipblas QUIET)
+    find_package(hipcub QUIET)
+    find_package(rocthrust QUIET)
+    find_package(hipfft QUIET)
+    if(TARGET roc::hipblas AND TARGET hip::hipcub AND TARGET roc::rocthrust)
+      target_link_libraries(gpux_core PRIVATE roc::hipblas hip::hipcub roc::rocthrust)
+      target_compile_definitions(gpux_core PUBLIC GPUX_HAVE_CUBLAS=1 GPUX_HAVE_VENDOR_PRIM=1)
+      message(STATUS "GPUX: hipBLAS / hipCUB / rocThrust reference enabled")
+    else()
+      message(STATUS "GPUX: hipBLAS/hipCUB/rocThrust not found - vendor reference disabled")
+    endif()
+    if(TARGET hip::hipfft)
+      target_link_libraries(gpux_core PRIVATE hip::hipfft)
+      target_compile_definitions(gpux_core PUBLIC GPUX_HAVE_VENDOR_FFT=1)
+    endif()
+  endif()
 else()
-  target_link_libraries(gpux_core PUBLIC CUDA::cudart)
+  if(GPUX_STATIC_CUDART AND TARGET CUDA::cudart_static)
+    target_link_libraries(gpux_core PUBLIC CUDA::cudart_static)
+  else()
+    target_link_libraries(gpux_core PUBLIC CUDA::cudart)
+  endif()
+  # CUB and Thrust ship with every CUDA toolkit.
+  target_compile_definitions(gpux_core PUBLIC GPUX_HAVE_VENDOR_PRIM=1)
+  if(GPUX_WITH_CUBLAS AND TARGET CUDA::cublas)
+    target_link_libraries(gpux_core PRIVATE CUDA::cublas)
+    target_compile_definitions(gpux_core PUBLIC GPUX_HAVE_CUBLAS=1)
+    message(STATUS "GPUX: cuBLAS reference enabled")
+  else()
+    message(STATUS "GPUX: cuBLAS reference disabled")
+  endif()
+  if(GPUX_WITH_CUBLAS AND TARGET CUDA::cufft)
+    target_link_libraries(gpux_core PRIVATE CUDA::cufft)
+    target_compile_definitions(gpux_core PUBLIC GPUX_HAVE_VENDOR_FFT=1)
+    message(STATUS "GPUX: cuFFT reference enabled")
+  endif()
 endif()
 target_link_libraries(gpux_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
 
-if(GPUX_WITH_CUBLAS AND TARGET CUDA::cublas)
-  target_link_libraries(gpux_core PRIVATE CUDA::cublas)
-  target_compile_definitions(gpux_core PUBLIC GPUX_HAVE_CUBLAS=1)
-  message(STATUS "GPUX: cuBLAS reference enabled")
-else()
-  message(STATUS "GPUX: cuBLAS reference disabled")
+# OpenMP for CPU reference checks. Host code inside .cu files is compiled by the
+# host compiler through nvcc, so the flag is forwarded with -Xcompiler.
+if(GPUX_WITH_OPENMP AND OpenMP_CXX_FOUND)
+  target_link_libraries(gpux_core PUBLIC OpenMP::OpenMP_CXX)
+  if(GPUX_BACKEND STREQUAL "CUDA")
+    if(MSVC)
+      target_compile_options(gpux_core PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/openmp>)
+    else()
+      target_compile_options(gpux_core PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>)
+    endif()
+  else()
+    target_compile_options(gpux_core PRIVATE $<$<COMPILE_LANGUAGE:HIP>:-fopenmp>)
+  endif()
+  message(STATUS "GPUX: OpenMP CPU reference enabled")
 endif()
 
 set_target_properties(gpux_core PROPERTIES
@@ -134,6 +230,8 @@ else()
 endif()
 # -lineinfo keeps Nsight Compute / compute-sanitizer source correlation in release builds.
 target_compile_options(gpux_core PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo>)
+# Large switch-heavy host code in .cu files: keep nvcc from warning about every unused branch.
+target_compile_options(gpux_core PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--diag-suppress=177>)
 
 # ---------------------------------------------------------------------------
 # CLI executable
@@ -148,7 +246,8 @@ add_executable(gpux
   src/cli/cmd_optimize.cpp
   src/cli/cmd_memory.cpp
   src/cli/cmd_visual.cpp
-  src/cli/cmd_research.cpp)
+  src/cli/cmd_research.cpp
+  src/cli/cmd_profile.cpp)
 target_include_directories(gpux PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(gpux PRIVATE gpux_core)
 if(MSVC)
@@ -202,4 +301,8 @@ else()
 endif()
 include(CPack)
 
-message(STATUS "GPUX ${PROJECT_VERSION} | CUDA ${CUDAToolkit_VERSION} | archs: ${CMAKE_CUDA_ARCHITECTURES}")
+if(GPUX_BACKEND STREQUAL "HIP")
+  message(STATUS "GPUX ${PROJECT_VERSION} | backend HIP ${hip_VERSION} | targets: ${CMAKE_HIP_ARCHITECTURES}")
+else()
+  message(STATUS "GPUX ${PROJECT_VERSION} | backend CUDA ${CUDAToolkit_VERSION} | archs: ${CMAKE_CUDA_ARCHITECTURES}")
+endif()

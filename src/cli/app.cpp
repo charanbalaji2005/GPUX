@@ -17,7 +17,7 @@ namespace cli {
 
 namespace {
 std::vector<OptionSpec> globalOptions() {
-  return {{"device", true, "N", "CUDA device index (default 0, or $GPUX_DEVICE)"},
+  return {{"device", true, "N", "GPU device index (default 0, or $GPUX_DEVICE)"},
           {"no-color", false, "", "disable ANSI colours (also: NO_COLOR env)"},
           {"ascii", false, "", "ASCII-only output, no Unicode glyphs (also: GPUX_ASCII env)"},
           {"quiet", false, "", "suppress progress messages on stderr"},
@@ -50,7 +50,9 @@ std::string driverVersionString() {
 Json deviceJson(const DeviceInfo& d) {
   Json j = Json::object();
   j["index"] = d.index; j["name"] = d.name; j["uuid"] = d.uuid; j["pci_bus_id"] = d.pciBusId;
+  j["vendor"] = d.vendor; j["backend"] = d.backend; j["target"] = d.target;
   j["architecture"] = d.architecture;
+  j["warp_size"] = d.warpSize;
   j["compute_capability"] = std::to_string(d.ccMajor) + "." + std::to_string(d.ccMinor);
   j["sm_count"] = d.smCount;
   if (d.coresPerSM) j["fp32_cores_derived"] = d.smCount * d.coresPerSM;
@@ -83,6 +85,7 @@ Json environmentJson(const DeviceInfo& d) {
   Json j = Json::object();
   auto rv = runtimeVersions();
   j["gpux_version"] = kVersion;
+  j["backend"] = backendName();
   j["git_revision"] = kGitRevision;
   j["build_type"] = kBuildType;
   j["cuda_compiler"] = kCudaCompilerVersion;
@@ -118,38 +121,33 @@ size_t selectedSize(const Context& ctx, const Workload& w) {
 }
 
 std::string techniqueOf(const std::string& k, const std::string& v) {
-  if (k == "matmul") {
-    if (v == "naive") return "direct global-memory dot products";
-    if (v == "tiled") return "shared-memory tiling";
-    if (v == "regtile") return "2-D register tiling + shared-memory staging";
-  } else if (k == "reduction") {
-    if (v == "naive") return "interleaved shared-memory tree (divergent)";
-    if (v == "seq") return "sequential addressing + grid-stride accumulation";
-    if (v == "warp") return "warp-shuffle reduction + grid-stride";
-    if (v == "warp4") return "warp-shuffle reduction + 128-bit vector loads";
-  } else if (k == "transpose") {
-    if (v == "naive") return "direct copy with strided stores";
-    if (v == "tiled") return "shared-memory staging (coalesced both ways)";
-    if (v == "padded") return "shared-memory staging + bank-conflict padding";
-  } else if (k == "saxpy") {
-    if (v == "scalar") return "one element per thread";
-    if (v == "stride") return "grid-stride loop";
-    if (v == "vec4") return "grid-stride loop + 128-bit vector access";
-  } else if (k == "histogram") {
-    if (v == "global") return "global-memory atomics";
-    if (v == "shared") return "privatised shared-memory histogram";
-    if (v == "shared4") return "privatised shared-memory histogram + vector loads";
-  } else if (k == "scan") {
-    if (v == "hillis") return "Hillis-Steele shared-memory scan";
-    if (v == "warp") return "register + warp-shuffle work-efficient scan";
+  try {
+    const std::string t = makeWorkload(k)->technique(v);
+    return t.empty() ? v : t;
+  } catch (const Error&) {
+    return v;
   }
-  return v;
+}
+
+bool reportsFlops(const Workload& w) {
+  const Traffic t = w.algorithmicTraffic();
+  return t.flops > 0 && t.flops >= 4.0 * std::max(t.bytes, 1.0);
+}
+
+void checkBackend(const Context& ctx) {
+  if (!ctx.args.has("backend")) return;
+  const std::string want = toLower(ctx.args.get("backend"));
+  if (want != "cuda" && want != "hip") throw UsageError("--backend must be cuda or hip");
+  if (want != toLower(backendName()))
+    throw UsageError(std::string("this gpux binary was built for the ") + backendName() + " backend (" + backendVendor() +
+                     " GPUs). Build GPUX with -DGPUX_BACKEND=" + (want == "hip" ? "HIP" : "CUDA") +
+                     " to use the " + (want == "hip" ? "HIP (AMD)" : "CUDA (NVIDIA)") + " backend.");
 }
 
 void printJson(const Json& j) { std::cout << j.dump(2) << std::endl; }
 
 std::vector<OptionSpec> workloadOptions() {
-  return {{"kernel", true, "NAME[,NAME]", "kernel(s): matmul, reduction, transpose, saxpy, histogram, scan"},
+  return {{"kernel", true, "NAME[,NAME]", "kernel(s), e.g. matmul,reduction - see 'gpux list'"},
           {"all", false, "", "run every kernel"},
           {"size", true, "N", "problem size (e.g. 2048, 16M, 2^24); see 'gpux list'"},
           {"seed", true, "N", "random seed for reproducible inputs (default 42)"},
@@ -204,13 +202,14 @@ void printCommandHelp(const Command& c) {
 }
 
 void printOverview() {
-  std::cout << term::banner("v" + std::string(kVersion) + "  -  CLI-only CUDA kernel optimisation, benchmarking and telemetry") << "\n";
+  std::cout << term::banner("v" + std::string(kVersion) + "  -  adaptive GPU computing framework (" + backendName() + " backend, " +
+                            backendVendor() + " GPUs)") << "\n";
   std::cout << term::bold("Usage: ") << "gpux <command> [options]\n";
   struct Group { const char* title; std::vector<const char*> cmds; };
   const Group groups[] = {
-      {"System", {"info", "devices", "doctor", "status", "list", "version"}},
+      {"System", {"info", "device", "devices", "doctor", "status", "list", "version"}},
       {"Monitoring", {"monitor", "thermal", "dashboard"}},
-      {"Performance", {"benchmark", "autotune", "optimize", "compare"}},
+      {"Performance", {"benchmark", "autotune", "optimize", "compare", "profile", "validate"}},
       {"Memory", {"memory"}},
       {"History & visualisation", {"heatmap", "history", "report"}},
       {"Research", {"research"}},
@@ -234,6 +233,7 @@ int runApp(int argc, char** argv) {
   registerMemoryCommands();
   registerVisualCommands();
   registerResearchCommands();
+  registerProfileCommands();
 
   std::vector<std::string> raw(argv + 1, argv + argc);
   // Pre-scan for presentation flags so even usage errors honour them.
