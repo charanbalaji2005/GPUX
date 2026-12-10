@@ -11,6 +11,19 @@ $ gpux compare --kernel matmul --size 2048
 ```
 *(Layout only. Every number GPUX prints comes from a measurement on your GPU, never from a table of examples.)*
 
+## Dashboard
+
+![GPUX terminal dashboard on an RTX 4050 Laptop GPU showing live GPU resources, the optimization engine's best kernel speedups, recent experiments and a 16-week activity calendar](docs/images/dashboard-rtx4050.png)
+
+*`gpux dashboard` on an NVIDIA GeForce RTX 4050 Laptop GPU (Ada Lovelace, cc 8.9, 6 GiB) under WSL2, after running `gpux optimize --all`, `gpux compare --all` and `gpux memory --stream`. It shows:*
+
+* **Live GPU resources:** utilization, temperature, power and VRAM, with history lines.
+* **Optimization engine:** the last tuning decision and the best measured kernel speedup per workload. The speedups are relative to GPUX's own baseline kernels.
+* **Recent experiments:** the latest entries from `history.jsonl`.
+* **Activity:** a calendar of how many experiments ran each day.
+
+*Speedups depend on the GPU, problem size, driver and thermal state, so yours will differ.*
+
 ## What GPUX is — and is not
 
 | GPUX does | GPUX does not |
@@ -131,6 +144,148 @@ GPUX stores everything in one per-user directory (`gpux config` shows the path):
 * `telemetry.csv` holds samples from `monitor`, `dashboard`, `thermal` and `heatmap --live`. It is size-bounded with rotation.
 
 `gpux reset` deletes these files and nothing else.
+
+## Advanced usage
+
+### Tune for a goal other than speed
+
+By default the optimizer picks the fastest configuration. Use `--mode` to choose a different objective:
+
+```bash
+gpux optimize --all --mode energy        # least energy per run (NVML)
+gpux optimize --all --mode balanced      # energy-delay product
+gpux optimize --all --mode thermal       # lowest power within 10% of the fastest (good for laptops)
+```
+
+Decisions are cached per objective, so you can keep a `performance` and an `energy` choice side by side.
+
+### Control the search
+
+```bash
+gpux autotune --kernel matmul --size 4096 --strategy exhaustive   # try every feasible configuration
+gpux autotune --kernel reduction --budget 20                      # evaluate 20 configurations instead of ~sqrt(n)+2
+gpux autotune --kernel scan --verbose                             # also list the configurations that were pruned
+gpux optimize --kernel matmul --retune                            # ignore the cache and search again
+gpux optimize --all --max-age 7                                   # retune anything cached more than 7 days ago
+```
+
+`autotune` always runs a fresh search. `optimize` reuses the cache after checking that the cached choice is still correct and still faster. Use `gpux cache --list` to see what is stored and `gpux cache --clear` to start over.
+
+### Run a specific configuration
+
+A configuration is written as `variant:block:param`, for example `tiled:256:16` or `warp:512:1`. `gpux list` shows the variants of each kernel.
+
+```bash
+gpux benchmark --kernel matmul --size 2048 --config tiled:256:16   # time one configuration
+gpux benchmark --kernel reduction --sweep                          # time every feasible configuration
+gpux compare --kernel matmul --after regtile:256:64                # baseline vs a configuration you choose
+gpux thermal --duration 300 --kernel matmul --config regtile:256:64
+```
+
+### Measure more than kernel time
+
+```bash
+gpux benchmark --kernel matmul --mode optimized --e2e --energy --reference
+gpux compare --all --energy --reference
+```
+
+* `--e2e` adds end-to-end time including host↔device copies. This is the number that matters if your data starts on the CPU.
+* `--energy` adds joules per run from NVML.
+* `--reference` adds the cuBLAS / CUB / Thrust time. It requires a build with `GPUX_WITH_CUBLAS=ON`, which is the default.
+
+### Reproducible experiments
+
+```bash
+gpux research env > environment.json                               # GPU, driver, toolkit and build details
+gpux research run --kernel matmul,reduction --repeats 5 --seed 7   # GARA vs exhaustive / random / fixed
+gpux research ablation --kernel reduction --sizes 16M,64M          # contribution of the cost model and halving
+gpux compare --all --rounds 12 --iterations 20                     # more interleaved rounds = tighter CIs
+gpux report --format latex --type compare --out compare.tex
+```
+
+Results go to `./gpux-results/<timestamp>` unless you pass `--out DIR`. For stable numbers, plug in the charger, set Windows power mode to *Best performance*, and let `gpux doctor` confirm that the GPU is not clock-limited. A `WARN` on *Clock limits* (`sw-power-cap`, `sw-thermal-slowdown`) means the GPU is being throttled and results will vary more.
+
+### Datasets larger than VRAM
+
+```bash
+gpux memory --stream --size 12GB --compare             # synchronous baseline vs pipelined streaming
+gpux memory --stream --size 12GB --streams 4 --chunk 512MB
+gpux memory --file /data/big.bin --streams 4            # stream a real file instead of synthetic data
+gpux memory --pool                                       # cudaMalloc vs GPUX pool vs cudaMallocAsync
+```
+
+`--chunk` defaults to a size computed from free VRAM. `--pageable` uses ordinary host memory instead of pinned staging buffers, which is slower but shows the effect of pinning.
+
+### Scripting and CI
+
+Progress messages go to stderr and results go to stdout, so you can pipe the output directly:
+
+```bash
+gpux compare --all --format json --quiet > compare.json
+gpux benchmark --all --format csv --quiet > bench.csv
+gpux compare --all --format markdown --quiet >> RESULTS.md
+gpux status --format json | jq '.[0].temperature_c'
+```
+
+Use `--no-color` and `--ascii` for logs and terminals without Unicode. Exit codes are `0` ok, `1` failure, `2` usage error and `3` CUDA error, so a CI step can fail on a correctness regression with `gpux research validate`.
+
+### Environment variables
+
+| Variable | Effect |
+|---|---|
+| `GPUX_HOME` | Directory for history, tuning cache and telemetry (overrides the per-user default) |
+| `GPUX_DEVICE` | Default CUDA device index, same as `--device` |
+| `GPUX_ASCII` | ASCII-only output, same as `--ascii` |
+| `NO_COLOR` | Disable ANSI colours, same as `--no-color` |
+| `GPUX_DISABLE_NVML` | Do not load NVML. Telemetry then shows `N/A` |
+
+`gpux config` prints the values in effect.
+
+### Build options
+
+| CMake option | Default | Purpose |
+|---|---|---|
+| `CMAKE_CUDA_ARCHITECTURES` | preset-dependent | GPU architectures to compile for, e.g. `89` for RTX 40, `86` for RTX 30 |
+| `GPUX_NATIVE_ARCH` | `OFF` | Compile only for the GPU(s) in this machine (CMake ≥ 3.24) |
+| `GPUX_WITH_CUBLAS` | `ON` | Build the cuBLAS / CUB reference comparisons |
+| `GPUX_STATIC_CUDART` | `ON` | Link the CUDA runtime statically for a portable binary |
+| `GPUX_BUILD_TESTS` | `ON` | Build the unit and GPU correctness tests |
+| `GPUX_BUILD_EXAMPLES` | `OFF` | Build the SDK example |
+| `GPUX_WARNINGS_AS_ERRORS` | `OFF` | Treat compiler warnings as errors |
+
+Presets: `release` (portable fat binary), `rtx40` (sm_89 only), `native` (this machine's GPU) and `debug`. Pass extra options after the preset, e.g. `cmake --preset rtx40 -DGPUX_WITH_CUBLAS=OFF`.
+
+### Building inside WSL2 step by step
+
+The Windows NVIDIA driver is shared into WSL automatically. **Do not install a Linux NVIDIA driver inside WSL.** Install only the compiler and the CUDA Toolkit:
+
+```bash
+nvidia-smi                                   # must list your GPU; if not, update the Windows driver
+sudo apt update && sudo apt install -y build-essential cmake
+
+# CUDA Toolkit from NVIDIA's WSL-Ubuntu repository (toolkit only, no driver)
+wget https://developer.download.nvidia.com/compute/cuda/repos/wsl-ubuntu/x86_64/cuda-keyring_1.1-1_all.deb
+sudo dpkg -i cuda-keyring_1.1-1_all.deb
+sudo apt-get update && sudo apt-get install -y cuda-toolkit
+echo 'export PATH=/usr/local/cuda/bin:$PATH' >> ~/.bashrc && source ~/.bashrc
+nvcc --version
+
+cd "/mnt/c/path/to/GPUX"
+cmake --preset rtx40
+cmake --build --preset rtx40 -j
+ctest --preset rtx40
+./build/rtx40/gpux doctor                    # Linux binary: no Release/ folder and no .exe
+```
+
+Common problems:
+
+* **`No CMAKE_CXX_COMPILER could be found`** means `build-essential` is not installed.
+* **`Failed to find nvcc`** means the CUDA Toolkit is not installed or not on `PATH`.
+* **`bash: buildrtx40Releasegpux.exe: command not found`** means a Windows path was typed in bash. Use `./build/rtx40/gpux`.
+* **`unsupported GNU version`** means your GCC is newer than your CUDA version supports. Install an older one and pass `-DCMAKE_CUDA_HOST_COMPILER=g++-14`.
+* **After a failed configure**, delete the build folder (`rm -rf build/rtx40`) before trying again. Also delete it when switching between a Windows and a WSL build, because the two use different generators.
+
+Building on `/mnt/c` works but is slower than building inside the Linux file system (e.g. `~/GPUX`).
 
 ## C++ SDK
 
